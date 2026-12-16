@@ -452,10 +452,10 @@ fn load_strategy_config(config_path: &Path, strategy_path: &Path) -> Result<Stra
 #[serde(deny_unknown_fields)]
 pub(crate) struct SimulatorSpec {
     pub(crate) instrument: InstrumentId,
-    #[serde(default)]
-    pub(crate) submit_latency_to_md_ms: u64,
-    #[serde(default)]
-    pub(crate) cancel_latency_to_md_ms: u64,
+    #[serde(default, deserialize_with = "explicit_latency")]
+    pub(crate) submit_latency_to_md_ms: Option<u64>,
+    #[serde(default, deserialize_with = "explicit_latency")]
+    pub(crate) cancel_latency_to_md_ms: Option<u64>,
     #[serde(default)]
     pub(crate) modify_latency_to_md_ms: Option<u64>,
     #[serde(default)]
@@ -474,6 +474,13 @@ pub(crate) struct SimulatorSpec {
     /// Lighter only: `"premium"` (default), `"standard"`, or `"plus"`.
     #[serde(default)]
     pub(crate) account_type: Option<AccountTypeSpec>,
+}
+
+// Only an absent field gets the fallback. Explicit null is still invalid.
+fn explicit_latency<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<u64>, D::Error> {
+    u64::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -918,6 +925,21 @@ mod tests {
     }
 
     #[test]
+    fn request_latencies_distinguish_omission_from_zero() {
+        let spec: SimulatorSpec = serde_json::from_str(
+            r#"{"instrument":"KURU2.MONUSDC","submit_latency_to_md_ms":0}"#,
+        )
+        .unwrap();
+        assert_eq!(spec.submit_latency_to_md_ms, Some(0));
+        assert_eq!(spec.cancel_latency_to_md_ms, None);
+        for invalid in ["null", "-1", "0.5"] {
+            let input =
+                format!(r#"{{"instrument":"KURU2.MONUSDC","cancel_latency_to_md_ms":{invalid}}}"#);
+            assert!(serde_json::from_str::<SimulatorSpec>(&input).is_err());
+        }
+    }
+
+    #[test]
     fn loads_multiple_simulators() {
         let dir = test_dir("loads-multiple-simulators");
         let strategy_path = dir.join("strategy.json");
@@ -954,9 +976,9 @@ mod tests {
 
         assert_eq!(spec.simulators.len(), 2);
         assert_eq!(spec.simulators[0].instrument, "KURU1.MONUSDC".into());
-        assert_eq!(spec.simulators[0].submit_latency_to_md_ms, 1);
+        assert_eq!(spec.simulators[0].submit_latency_to_md_ms, Some(1));
         assert_eq!(spec.simulators[1].instrument, "CRYSTAL.MONUSDC".into());
-        assert_eq!(spec.simulators[1].submit_latency_to_md_ms, 2);
+        assert_eq!(spec.simulators[1].submit_latency_to_md_ms, Some(2));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

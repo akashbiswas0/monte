@@ -9,6 +9,7 @@ from pathlib import Path
 from dataclasses import replace
 from tempfile import TemporaryDirectory
 import unittest
+import warnings
 from typing import Any
 
 from monte.signals import Midpoint
@@ -156,6 +157,43 @@ class StrategySimulationTests(unittest.TestCase):
                 stats["volume"],
             )
         self.assertAlmostEqual(summary["closed_usd"] + mark_value, summary["pnl"])
+
+    def test_latency_defaults_warn_only_for_omitted_fields(self) -> None:
+        instrument = "KURU2.MONUSDC"
+        for submit, cancel in [(None, None), (None, 7), (0, None), (0, 0), (5, 7)]:
+            with (
+                self.subTest(submit=submit, cancel=cancel),
+                warnings.catch_warnings(record=True) as caught,
+            ):
+                warnings.simplefilter("always")
+                payload = SimulatorConfig(instrument, submit, cancel).to_dict()
+                self.assertEqual(payload["submit_latency_to_md_ms"], submit or 0)
+                self.assertEqual(payload["cancel_latency_to_md_ms"], cancel or 0)
+                self.assertEqual(len(caught), int(submit is None or cancel is None))
+                if caught:
+                    message = str(caught[0].message)
+                    self.assertIn(instrument, message)
+                    self.assertIn("0 ms", message)
+                    self.assertEqual("submit_latency_to_md_ms" in message, submit is None)
+                    self.assertEqual("cancel_latency_to_md_ms" in message, cancel is None)
+
+    def test_raw_simulation_warns_once_for_missing_cancel_latency(self) -> None:
+        if shutil.which("cargo") is None and not os.environ.get("MONTE_STRATEGY_SIMULATION_BINARY"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            simulation = self._simulation(SimulationOutput(root))
+            simulation.strategy_json_path.write_text(simulation.strategy.to_json())
+            payload = simulation.to_dict()
+            del payload["simulator"]["cancel_latency_to_md_ms"]
+            config = root / "simulation.json"
+            config.write_text(json.dumps(payload))
+            result = run_strategy_simulation_binary(config, self.REPO_ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr.count("cancel_latency_to_md_ms"), 1)
+            self.assertNotIn("submit_latency_to_md_ms", result.stderr)
+            self.assertIn("KURU2.MONUSDC", result.stderr)
+            self.assertIn("0 ms", result.stderr)
 
     def test_strategy_simulation_serializes_runtime_spec(self) -> None:
         simulation = self._simulation(SimulationOutput(Path("/tmp"), {"fills", "states"}))

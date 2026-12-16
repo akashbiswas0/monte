@@ -45,6 +45,15 @@ pub(crate) fn run_simulation(
     profile_enabled: bool,
     registry: &SignalRegistry,
 ) -> Result<SimulationRunSummary> {
+    // Warn once per instrument, even when several cases share the simulator.
+    for simulator in &spec.simulators {
+        super::warn_missing_latencies(
+            &simulator.instrument,
+            simulator.submit_latency_to_md_ms,
+            simulator.cancel_latency_to_md_ms,
+            0,
+        );
+    }
     if spec.strategy_cases.len() == 1 {
         let case = &spec.strategy_cases[0];
         let summary = run_single_simulation(&spec, case, profile_enabled, registry)?;
@@ -626,22 +635,17 @@ fn simulator_configs(
     spec: &SimulationSpec,
 ) -> impl Iterator<Item = (InstrumentId, OrderBookExchangeSimulatorConfig)> + '_ {
     spec.simulators.iter().map(|simulator| {
-        let config = OrderBookExchangeSimulatorConfig::new(
-            simulator.submit_latency_to_md_ms,
-            simulator.cancel_latency_to_md_ms,
-        )
-        .with_modify_latency_to_md_ms(
-            simulator
-                .modify_latency_to_md_ms
-                .unwrap_or(simulator.cancel_latency_to_md_ms),
-        )
-        .with_fill_delta_vs_md_ms(simulator.fill_delta_vs_md_ms)
-        .with_fees(spec.fees[&simulator.instrument])
-        .with_level_cancel_ahead_exponent(
-            simulator
-                .level_cancel_ahead_exponent
-                .unwrap_or(DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT),
-        );
+        let submit_ms = simulator.submit_latency_to_md_ms.unwrap_or(0);
+        let cancel_ms = simulator.cancel_latency_to_md_ms.unwrap_or(0);
+        let config = OrderBookExchangeSimulatorConfig::new(submit_ms, cancel_ms)
+            .with_modify_latency_to_md_ms(simulator.modify_latency_to_md_ms.unwrap_or(cancel_ms))
+            .with_fill_delta_vs_md_ms(simulator.fill_delta_vs_md_ms)
+            .with_fees(spec.fees[&simulator.instrument])
+            .with_level_cancel_ahead_exponent(
+                simulator
+                    .level_cancel_ahead_exponent
+                    .unwrap_or(DEFAULT_LEVEL_CANCEL_AHEAD_EXPONENT),
+            );
         // `new` refuses a response latency on receive time, with its reason.
         let config = OrderBookExchangeSimulatorConfig {
             clock: simulator.clock.into(),

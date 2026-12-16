@@ -8,6 +8,7 @@ use super::*;
 use crate::build_live_sim_strategy_engine;
 use crate::strategy_simulation::{
     FeeBpsSpec, build_order_rules, resolve_fees_for_instruments, validate_order_size_inputs,
+    warn_missing_latencies,
 };
 use monte_core::StrategyId;
 use monte_simulator::{
@@ -247,12 +248,8 @@ pub(super) fn live_sim_runtime(
     let fees = resolve_fees_for_instruments(&instruments, &sim_config.fees_bps)
         .map_err(|error| CliError::Usage(error.to_string()))?;
 
-    let default_submit_ms = sim_config
-        .default_submit_latency_to_md_ms
-        .unwrap_or(DEFAULT_SIM_LATENCY_MS);
-    let default_cancel_ms = sim_config
-        .default_cancel_latency_to_md_ms
-        .unwrap_or(DEFAULT_SIM_LATENCY_MS);
+    let default_submit_ms = sim_config.default_submit_latency_to_md_ms;
+    let default_cancel_ms = sim_config.default_cancel_latency_to_md_ms;
     let default_modify_ms = sim_config.default_modify_latency_to_md_ms;
     let default_fill_delta_ms = sim_config.default_fill_delta_vs_md_ms.unwrap_or(0);
 
@@ -264,7 +261,8 @@ pub(super) fn live_sim_runtime(
 
     let mut simulator_configs = Vec::with_capacity(instruments.len());
     let mut max_order_latency_ms = default_submit_ms
-        .max(default_cancel_ms)
+        .unwrap_or(DEFAULT_SIM_LATENCY_MS)
+        .max(default_cancel_ms.unwrap_or(DEFAULT_SIM_LATENCY_MS))
         .max(default_fill_delta_ms as u64);
     for instrument in &instruments {
         if !OrderBookExchangeSimulator::simulates(instrument) {
@@ -274,12 +272,15 @@ pub(super) fn live_sim_runtime(
             )));
         }
         let spec = per_instrument.get(instrument).copied();
-        let submit_ms = spec
+        let submit = spec
             .and_then(|s| s.submit_latency_to_md_ms)
-            .unwrap_or(default_submit_ms);
-        let cancel_ms = spec
+            .or(default_submit_ms);
+        let cancel = spec
             .and_then(|s| s.cancel_latency_to_md_ms)
-            .unwrap_or(default_cancel_ms);
+            .or(default_cancel_ms);
+        warn_missing_latencies(instrument, submit, cancel, DEFAULT_SIM_LATENCY_MS);
+        let submit_ms = submit.unwrap_or(DEFAULT_SIM_LATENCY_MS);
+        let cancel_ms = cancel.unwrap_or(DEFAULT_SIM_LATENCY_MS);
         let modify_ms = spec
             .and_then(|s| s.modify_latency_to_md_ms)
             .or(default_modify_ms)

@@ -156,7 +156,13 @@ fn submit_and_cancel_latencies_are_enforced() {
     let clock = SimulatedClock::install(BASE_NS);
     let mut runtime = build_sim_runtime(
         lighter_runtime_config_json(),
-        Some(r#"{ "default_submit_latency_to_md_ms": 50, "default_cancel_latency_to_md_ms": 40 }"#),
+        Some(
+            r#"{
+                "default_submit_latency_to_md_ms": 50,
+                "default_cancel_latency_to_md_ms": 0,
+                "simulators": [{"instrument": "LIGHTER.ETHUSDCP", "cancel_latency_to_md_ms": 40}]
+            }"#,
+        ),
     );
     let comms = strategy_control::StrategyComms::offline("Strategy:lat_test");
     let mut stats = ShadowLiveStats::default();
