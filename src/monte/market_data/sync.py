@@ -952,8 +952,23 @@ def main(argv: list[str] | None = None) -> int:
             refresh_manifest=args.refresh_manifest,
         )
         if args.execute:
+            completed = 0
+            if plan.needs_remote_manifest or args.refresh_manifest:
+                # Segment actions come from the manifest on disk: fetch it first, then re-plan.
+                manifest_plan = FetchPlan(
+                    actions=tuple(a for a in plan.actions if a.kind == "download_manifest")
+                )
+                execute_fetch_plan(manifest_plan, rclone_bin=args.rclone_bin)
+                completed += len(manifest_plan.actions)
+                plan = build_fetch_partition_plan(
+                    market_data_root=args.market_data_root,
+                    catalog_root=args.catalog_root,
+                    store=store,
+                    partition=args.partition,
+                )
             execute_fetch_plan(plan, rclone_bin=args.rclone_bin)
-            print(json.dumps({"completed_actions": len(plan.actions)}, indent=2))
+            completed += len(plan.actions)
+            print(json.dumps({"completed_actions": completed}, indent=2))
         else:
             print(json.dumps(plan.to_dict(), indent=2))
         return 0
