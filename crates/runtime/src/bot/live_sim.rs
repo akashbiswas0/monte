@@ -8,7 +8,6 @@ use super::*;
 use crate::build_live_sim_strategy_engine;
 use crate::strategy_simulation::{
     FeeBpsSpec, build_order_rules, resolve_fees_for_instruments, validate_order_size_inputs,
-    warn_missing_latencies,
 };
 use monte_core::StrategyId;
 use monte_simulator::{
@@ -18,10 +17,9 @@ use monte_simulator::{
 use monte_strategy::OrderSizeRules;
 use serde::Deserialize;
 
-const DEFAULT_SIM_LATENCY_MS: u64 = 50;
 const MIN_SIM_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
-/// Optional JSON file passed via `--sim-config <PATH>` to customize latencies,
+/// JSON file passed via `--sim-config <PATH>` to customize latencies,
 /// fees, starting positions, and order size rules for `--live-sim`.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -260,10 +258,7 @@ pub(super) fn live_sim_runtime(
         .collect();
 
     let mut simulator_configs = Vec::with_capacity(instruments.len());
-    let mut max_order_latency_ms = default_submit_ms
-        .unwrap_or(DEFAULT_SIM_LATENCY_MS)
-        .max(default_cancel_ms.unwrap_or(DEFAULT_SIM_LATENCY_MS))
-        .max(default_fill_delta_ms as u64);
+    let mut max_order_latency_ms = 0;
     for instrument in &instruments {
         if !OrderBookExchangeSimulator::simulates(instrument) {
             return Err(CliError::Live(format!(
@@ -278,9 +273,19 @@ pub(super) fn live_sim_runtime(
         let cancel = spec
             .and_then(|s| s.cancel_latency_to_md_ms)
             .or(default_cancel_ms);
-        warn_missing_latencies(instrument, submit, cancel, DEFAULT_SIM_LATENCY_MS);
-        let submit_ms = submit.unwrap_or(DEFAULT_SIM_LATENCY_MS);
-        let cancel_ms = cancel.unwrap_or(DEFAULT_SIM_LATENCY_MS);
+        let (Some(submit_ms), Some(cancel_ms)) = (submit, cancel) else {
+            let missing = if submit.is_some() {
+                "cancel_latency_to_md_ms"
+            } else if cancel.is_some() {
+                "submit_latency_to_md_ms"
+            } else {
+                "submit_latency_to_md_ms and cancel_latency_to_md_ms"
+            };
+            return Err(CliError::Usage(format!(
+                "{instrument}: missing {missing} in --sim-config. Set per-instrument values \
+                 or default_submit_latency_to_md_ms and default_cancel_latency_to_md_ms."
+            )));
+        };
         let modify_ms = spec
             .and_then(|s| s.modify_latency_to_md_ms)
             .or(default_modify_ms)

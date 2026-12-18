@@ -21,28 +21,10 @@ pub(crate) use spec::{
 
 use anyhow::Result;
 use cli::CliArgs;
-use monte_core::InstrumentId;
 use monte_core::build_info::{ExtensionBuildInfo, startup_line_with_extension};
 use monte_signals::SignalRegistry;
 use run::run_simulation;
 use spec::SimulationSpec;
-
-pub(crate) fn warn_missing_latencies(
-    instrument: &InstrumentId,
-    submit: Option<u64>,
-    cancel: Option<u64>,
-    fallback_ms: u64,
-) {
-    let missing = match (submit, cancel) {
-        (None, None) => "submit_latency_to_md_ms, cancel_latency_to_md_ms",
-        (None, _) => "submit_latency_to_md_ms",
-        (_, None) => "cancel_latency_to_md_ms",
-        _ => return,
-    };
-    eprintln!(
-        "warning: {instrument}: defaulting {missing} to {fallback_ms} ms. Set measured latencies or pass {fallback_ms} explicitly."
-    );
-}
 
 /// Run the `strategy_simulation` CLI using the provided [`SignalRegistry`].
 ///

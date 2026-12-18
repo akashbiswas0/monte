@@ -204,10 +204,10 @@ print(states)
 - **Latency is set per instrument** in `SimulatorConfig`:
   `submit_latency_to_md_ms`, `cancel_latency_to_md_ms`,
   `modify_latency_to_md_ms`, and `fill_delta_vs_md_ms` (`_to_md_` means latency
-  relative to market-data arrival). Omitting submit or cancel latency warns
-  and uses 0 ms in historical runs or 50 ms in `--live-sim` unless a live
-  default is configured. Set both explicitly, including for a zero-latency
-  baseline. Modify latency defaults to cancel latency.
+  relative to market-data arrival). Submit and cancel latency are required.
+  Set both to `0` explicitly for a zero-latency baseline. In `--live-sim`,
+  provide each value globally or per instrument in `--sim-config`.
+  Modify latency defaults to cancel latency.
   On Hyperliquid, Binance perps, Bitget, Bybit, and OKX, `clock="venue"` matches on
   the venue's own time instead, with
   `response_latency_ms` from the venue to the Strategy; see

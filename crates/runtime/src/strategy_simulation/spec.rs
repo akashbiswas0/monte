@@ -452,10 +452,8 @@ fn load_strategy_config(config_path: &Path, strategy_path: &Path) -> Result<Stra
 #[serde(deny_unknown_fields)]
 pub(crate) struct SimulatorSpec {
     pub(crate) instrument: InstrumentId,
-    #[serde(default, deserialize_with = "explicit_latency")]
-    pub(crate) submit_latency_to_md_ms: Option<u64>,
-    #[serde(default, deserialize_with = "explicit_latency")]
-    pub(crate) cancel_latency_to_md_ms: Option<u64>,
+    pub(crate) submit_latency_to_md_ms: u64,
+    pub(crate) cancel_latency_to_md_ms: u64,
     #[serde(default)]
     pub(crate) modify_latency_to_md_ms: Option<u64>,
     #[serde(default)]
@@ -474,13 +472,6 @@ pub(crate) struct SimulatorSpec {
     /// Lighter only: `"premium"` (default), `"standard"`, or `"plus"`.
     #[serde(default)]
     pub(crate) account_type: Option<AccountTypeSpec>,
-}
-
-// Only an absent field gets the fallback. Explicit null is still invalid.
-fn explicit_latency<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<u64>, D::Error> {
-    u64::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -605,6 +596,26 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn request_latencies_are_required_even_for_zero_latency() {
+        let input = serde_json::json!({
+            "instrument": "KURU2.MONUSDC",
+            "submit_latency_to_md_ms": 0,
+            "cancel_latency_to_md_ms": 0
+        });
+        serde_json::from_value::<SimulatorSpec>(input.clone()).unwrap();
+        for field in ["submit_latency_to_md_ms", "cancel_latency_to_md_ms"] {
+            let mut invalid = input.clone();
+            invalid.as_object_mut().unwrap().remove(field);
+            let error = serde_json::from_value::<SimulatorSpec>(invalid.clone()).unwrap_err();
+            assert!(error.to_string().contains(field));
+            for value in [serde_json::Value::Null, (-1).into(), 0.5.into()] {
+                invalid[field] = value;
+                assert!(serde_json::from_value::<SimulatorSpec>(invalid.clone()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn a_size_step_is_one_over_a_whole_number_of_units() {
         assert_eq!(size_units(0.00001), Some(100_000.0));
         assert_eq!(size_units(0.00000001), Some(100_000_000.0));
@@ -635,7 +646,8 @@ mod tests {
                       "end_ns": 2,
                       "default_tick_size": 0.000001,
                       {rules}
-                      "simulators": [{{"instrument": "CRYSTAL.MONUSDC"}}, {{"instrument": "KURU2.MONUSDC"}}],
+                      "simulators": [{{"instrument": "CRYSTAL.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}},
+                                     {{"instrument": "KURU2.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}}],
                       "output": {{"actions_csv": "actions.csv", "responses_csv": "responses.csv"}}
                     }}"#
                 ),
@@ -692,7 +704,7 @@ mod tests {
                       "end_ns": 2,
                       "default_tick_size": 0.001,
                       {rules}
-                      "simulators": [{{"instrument": "{instrument}"}}],
+                      "simulators": [{{"instrument": "{instrument}", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}}],
                       "output": {{"actions_csv": "actions.csv", "responses_csv": "responses.csv"}}
                     }}"#
                 ),
@@ -748,7 +760,7 @@ mod tests {
                       "end_ns": 2,
                       "default_tick_size": 0.000001,
                       {rules},
-                      "simulator": {{"instrument": "KURU1.MONUSDC"}},
+                      "simulator": {{"instrument": "KURU1.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}},
                       "output": {{"actions_csv": "actions.csv", "responses_csv": "responses.csv"}}
                     }}"#
                 ),
@@ -796,7 +808,7 @@ mod tests {
                       "start_ns": 1,
                       "end_ns": 2,
                       "default_tick_size": 0.000001,
-                      "simulator": {{"instrument": "KURU1.MONUSDC"}},
+                      "simulator": {{"instrument": "KURU1.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}},
                       "strategy_cases": [{cases}]
                     }}"#
                 ),
@@ -848,7 +860,9 @@ mod tests {
               "end_ns": 2,
               "default_tick_size": 0.000001,
               "simulator": {
-                "instrument": "KURU1.MONUSDC"
+                "instrument": "KURU1.MONUSDC",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0
               },
               "output": {
                 "actions_csv": "actions.csv",
@@ -885,7 +899,9 @@ mod tests {
               "end_ns": 2,
               "default_tick_size": 0.000001,
               "simulator": {
-                "instrument": "KURU1.MONUSDC"
+                "instrument": "KURU1.MONUSDC",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0
               },
               "strategy_cases": [
                 {
@@ -925,21 +941,6 @@ mod tests {
     }
 
     #[test]
-    fn request_latencies_distinguish_omission_from_zero() {
-        let spec: SimulatorSpec = serde_json::from_str(
-            r#"{"instrument":"KURU2.MONUSDC","submit_latency_to_md_ms":0}"#,
-        )
-        .unwrap();
-        assert_eq!(spec.submit_latency_to_md_ms, Some(0));
-        assert_eq!(spec.cancel_latency_to_md_ms, None);
-        for invalid in ["null", "-1", "0.5"] {
-            let input =
-                format!(r#"{{"instrument":"KURU2.MONUSDC","cancel_latency_to_md_ms":{invalid}}}"#);
-            assert!(serde_json::from_str::<SimulatorSpec>(&input).is_err());
-        }
-    }
-
-    #[test]
     fn loads_multiple_simulators() {
         let dir = test_dir("loads-multiple-simulators");
         let strategy_path = dir.join("strategy.json");
@@ -957,11 +958,13 @@ mod tests {
               "simulators": [
                 {
                   "instrument": "KURU1.MONUSDC",
-                  "submit_latency_to_md_ms": 1
+                  "submit_latency_to_md_ms": 1,
+                  "cancel_latency_to_md_ms": 0
                 },
                 {
                   "instrument": "CRYSTAL.MONUSDC",
-                  "submit_latency_to_md_ms": 2
+                  "submit_latency_to_md_ms": 2,
+                  "cancel_latency_to_md_ms": 0
                 }
               ],
               "output": {
@@ -976,9 +979,9 @@ mod tests {
 
         assert_eq!(spec.simulators.len(), 2);
         assert_eq!(spec.simulators[0].instrument, "KURU1.MONUSDC".into());
-        assert_eq!(spec.simulators[0].submit_latency_to_md_ms, Some(1));
+        assert_eq!(spec.simulators[0].submit_latency_to_md_ms, 1);
         assert_eq!(spec.simulators[1].instrument, "CRYSTAL.MONUSDC".into());
-        assert_eq!(spec.simulators[1].submit_latency_to_md_ms, Some(2));
+        assert_eq!(spec.simulators[1].submit_latency_to_md_ms, 2);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -999,7 +1002,9 @@ mod tests {
               "default_tick_size": 0.000001,
               "not_a_field": true,
               "simulator": {
-                "instrument": "KURU1.MONUSDC"
+                "instrument": "KURU1.MONUSDC",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0
               },
               "output": {
                 "actions_csv": "actions.csv",
@@ -1082,8 +1087,8 @@ mod tests {
               "default_tick_size": 0.01,
               "fees_bps": {{"{pm}": {{"maker": 0, "taker": 0}}}},
               "simulators": [
-                {{"instrument": "KURU1.MONUSDC"}},
-                {{"instrument": "{pm}"}}
+                {{"instrument": "KURU1.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}},
+                {{"instrument": "{pm}", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}}
               ],
               "output": {{
                 "actions_csv": "actions.csv",
@@ -1101,10 +1106,7 @@ mod tests {
     #[test]
     fn simulates_on_venue_time_only_where_supported() {
         let on_venue_time = |instrument| {
-            simulation_spec_with(
-                instrument,
-                r#""clock": "venue", "submit_latency_to_md_ms": 2, "response_latency_ms": 3"#,
-            )
+            simulation_spec_with(instrument, r#""clock": "venue", "response_latency_ms": 3"#)
         };
         let spec = on_venue_time("HYPERLIQUID.BTCUSDCP").unwrap();
         assert_eq!(spec.simulators[0].clock, ClockSpec::Receive);
@@ -1165,8 +1167,8 @@ mod tests {
               "end_ns": 2,
               "default_tick_size": 0.000001,
               "simulators": [
-                {{"instrument": "KURU1.MONUSDC"}},
-                {{"instrument": "{instrument}"{fields}}}
+                {{"instrument": "KURU1.MONUSDC", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0}},
+                {{"instrument": "{instrument}", "submit_latency_to_md_ms": 0, "cancel_latency_to_md_ms": 0{fields}}}
               ],
               "output": {{
                 "actions_csv": "actions.csv",
@@ -1186,7 +1188,11 @@ mod tests {
         instruments
             .iter()
             .map(|instrument| {
-                serde_json::from_value(serde_json::json!({ "instrument": instrument })).unwrap()
+                serde_json::from_value(serde_json::json!({
+                    "instrument": instrument,
+                    "submit_latency_to_md_ms": 0,
+                    "cancel_latency_to_md_ms": 0
+                })).unwrap()
             })
             .collect()
     }
@@ -1269,7 +1275,11 @@ mod tests {
             (Some("standard"), LIGHTER_STANDARD_FEE_BPS),
             (Some("plus"), LIGHTER_PLUS_FEE_BPS),
         ] {
-            let mut spec_json = serde_json::json!({ "instrument": "LIGHTER.BTCUSDCP" });
+            let mut spec_json = serde_json::json!({
+                "instrument": "LIGHTER.BTCUSDCP",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0
+            });
             if let Some(account_type) = account_type {
                 spec_json["account_type"] = serde_json::json!(account_type);
             }
@@ -1282,6 +1292,8 @@ mod tests {
         let standard: Vec<SimulatorSpec> = vec![
             serde_json::from_value(serde_json::json!({
                 "instrument": "LIGHTER.BTCUSDCP",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0,
                 "account_type": "standard"
             }))
             .unwrap(),
@@ -1321,6 +1333,8 @@ mod tests {
         let invalid =
             serde_json::from_value::<SimulatorSpec>(serde_json::json!({
                 "instrument": "LIGHTER.BTCUSDCP",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0,
                 "account_type": "vip"
             }))
             .unwrap_err();
@@ -1329,6 +1343,8 @@ mod tests {
         let unknown_field =
             serde_json::from_value::<SimulatorSpec>(serde_json::json!({
                 "instrument": "LIGHTER.BTCUSDCP",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0,
                 "lighter_account_type": "standard"
             }))
             .unwrap_err();

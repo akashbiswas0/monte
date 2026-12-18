@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import subprocess
-import warnings
 from typing import Any, Collection, Literal, Mapping, Sequence
 
 from monte._cargo import (
@@ -23,8 +22,8 @@ JsonObject = dict[str, Any]
 @dataclass(frozen=True)
 class SimulatorConfig:
     instrument: str
-    submit_latency_to_md_ms: int | None = None
-    cancel_latency_to_md_ms: int | None = None
+    submit_latency_to_md_ms: int
+    cancel_latency_to_md_ms: int
     modify_latency_to_md_ms: int | None = None
     fill_delta_vs_md_ms: int = 0
     # On a level venue, the share of a level's cancel that was ahead of an
@@ -43,17 +42,9 @@ class SimulatorConfig:
     account_type: Literal["premium", "standard", "plus"] | None = None
 
     def __post_init__(self) -> None:
-        missing = []
         for name in ("submit_latency_to_md_ms", "cancel_latency_to_md_ms"):
             if getattr(self, name) is None:
-                missing.append(name)
-                object.__setattr__(self, name, 0)
-        if missing:
-            warnings.warn(
-                f"{self.instrument}: defaulting {', '.join(missing)} to 0 ms. "
-                "Set measured latencies or pass 0 explicitly.",
-                stacklevel=3,
-            )
+                raise ValueError(f"{self.instrument}: {name} is required, use 0 for zero latency")
 
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
