@@ -753,6 +753,47 @@ class SignalViewerTests(unittest.TestCase):
         self.assertIn("Show fewer", result["expanded"])
         self.assertEqual(result["expanded"].count('class="multi-level-row"'), 12)
 
+    def test_leaving_compact_view_centers_the_dense_ladder_instead_of_restoring_its_offset(self) -> None:
+        result = _run_viewer_js(
+            """
+            const scroll = { scrollTop: 0 };
+            const panel = { dataset: { instrument: "COINBASE.MONUSD" }, querySelector: () => scroll };
+            const orderBooks = { innerHTML: "", querySelectorAll: () => [] };
+            document = {
+              getElementById: id => (id === "order-books" ? orderBooks : null),
+              querySelectorAll: selector => (selector === ".order-book-panel" ? [panel] : []),
+              querySelector: selector => (selector === ".order-book-panel .book-scroll" ? scroll : null),
+            };
+            trace = { viewer_instruments: ["COINBASE.MONUSD"], frames: [] };
+            const frame = {
+              index: 0,
+              kind: "end_of_packet",
+              book: {
+                instrument: "COINBASE.MONUSD",
+                bids: [{ price: 0.008192, quantity: 1932 }],
+                asks: [{ price: 0.008198, quantity: 1003 }],
+                best_bid: { price: 0.008192 },
+                best_ask: { price: 0.008198 },
+              },
+            };
+            // Compact ladders are on screen, then Compact view is unchecked.
+            hideEmptyLevels = true;
+            renderOrderBooks(frame);
+            hideEmptyLevels = false;
+            const fromCompact = { scrollTops: [...currentBookScrollTops()], shared: currentSharedBookScrollTop() };
+            // Stepping between dense frames still keeps the user's scroll position.
+            renderOrderBooks(frame);
+            scroll.scrollTop = 102;
+            const fromDense = { scrollTops: [...currentBookScrollTops()], shared: currentSharedBookScrollTop() };
+            this.__result = { fromCompact, fromDense };
+            """
+        )
+
+        self.assertEqual(result["fromCompact"], {"scrollTops": [], "shared": None})
+        self.assertEqual(
+            result["fromDense"], {"scrollTops": [["COINBASE.MONUSD", 102]], "shared": 102}
+        )
+
     def test_simulation_event_metadata_shows_order_details_without_actor_id(self) -> None:
         result = _run_viewer_js(
             """

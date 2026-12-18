@@ -635,9 +635,12 @@ function setSharedBookScrollTop(scrollTop, root = document) {
   syncingBookScroll = false;
 }
 
+// A compact ladder's scroll offset means nothing to a dense one, so only a dense ladder's is kept.
+let booksRenderedDense = false;
+
 function currentBookScrollTops() {
   const scrollTops = new Map();
-  if (hideEmptyLevels) return scrollTops;
+  if (hideEmptyLevels || !booksRenderedDense) return scrollTops;
   for (const panel of document.querySelectorAll(".order-book-panel")) {
     const scroll = panel.querySelector(".book-scroll");
     if (scroll) scrollTops.set(panel.dataset.instrument || "", scroll.scrollTop);
@@ -646,7 +649,7 @@ function currentBookScrollTops() {
 }
 
 function currentSharedBookScrollTop() {
-  if (hideEmptyLevels) return null;
+  if (hideEmptyLevels || !booksRenderedDense) return null;
   const scroll = document.querySelector(".order-book-panel .book-scroll");
   return scroll ? scroll.scrollTop : null;
 }
@@ -883,6 +886,7 @@ function renderOrderBooks(frame) {
       : "",
   ].join("");
   orderBooks.innerHTML = groupHtml;
+  booksRenderedDense = !hideEmptyLevels;
   for (const group of orderBooks.querySelectorAll("[data-book-group]")) {
     const booksInGroup = group.dataset.bookGroup === "traded" ? groups.traded : groups.reference;
     renderBookGroup(group, frame, booksInGroup, orderCellsByInstrument, scrollTops, sharedScrollTop);
