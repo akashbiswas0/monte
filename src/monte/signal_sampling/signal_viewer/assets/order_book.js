@@ -648,12 +648,6 @@ function currentBookScrollTops() {
   return scrollTops;
 }
 
-function currentSharedBookScrollTop() {
-  if (hideEmptyLevels || !booksRenderedDense) return null;
-  const scroll = document.querySelector(".order-book-panel .book-scroll");
-  return scroll ? scroll.scrollTop : null;
-}
-
 function clampScrollTop(scroll, scrollTop) {
   const maxScrollTop = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
   return Math.max(0, Math.min(scrollTop, maxScrollTop));
@@ -845,7 +839,7 @@ function orderBookGroupHtml(kind, books, updated, orderCellsByInstrument) {
   </div>`;
 }
 
-function renderBookGroup(root, frame, books, orderCellsByInstrument, scrollTops, sharedScrollTop) {
+function renderBookGroup(root, frame, books, orderCellsByInstrument, scrollTops) {
   const body = root.querySelector(".book-group-body");
   if (!body) return;
   const layout = alignedBookLayout(books, orderCellsByInstrument);
@@ -862,7 +856,8 @@ function renderBookGroup(root, frame, books, orderCellsByInstrument, scrollTops,
     );
   }
   setupSharedBookScroll(body, layout);
-  if (layout) restoreAlignedBookScrollOrCenter(layout, sharedScrollTop, body);
+  // Aligned ladders scroll together, so the group's first ladder holds the group's position.
+  if (layout) restoreAlignedBookScrollOrCenter(layout, scrollTops.get(books[0]?.instrument || ""), body);
 }
 
 function renderOrderBooks(frame) {
@@ -870,7 +865,6 @@ function renderOrderBooks(frame) {
   const updated = frameUpdatedInstruments(frame);
   const orderBooks = $("order-books");
   const scrollTops = currentBookScrollTops();
-  const sharedScrollTop = currentSharedBookScrollTop();
   if (!books.length) {
     orderBooks.innerHTML = `<section class="order-book-panel"><div class="content">No order books</div></section>`;
     return;
@@ -889,6 +883,6 @@ function renderOrderBooks(frame) {
   booksRenderedDense = !hideEmptyLevels;
   for (const group of orderBooks.querySelectorAll("[data-book-group]")) {
     const booksInGroup = group.dataset.bookGroup === "traded" ? groups.traded : groups.reference;
-    renderBookGroup(group, frame, booksInGroup, orderCellsByInstrument, scrollTops, sharedScrollTop);
+    renderBookGroup(group, frame, booksInGroup, orderCellsByInstrument, scrollTops);
   }
 }
