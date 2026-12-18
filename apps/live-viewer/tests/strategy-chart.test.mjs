@@ -108,7 +108,7 @@ test("tick labels never repeat at small steps", () => {
 
 test("tick labels show the value of their gridline", () => {
   const { niceTicks, formatChartTick } = charts();
-  for (const [min, max] of [[0, 12], [-0.6, 0.5], [-0.011, 0]]) {
+  for (const [min, max] of [[0, 12], [-0.6, 0.5], [-0.011, 0], [0, 0.0000049]]) {
     const ticks = Array.from(niceTicks(min, max));
     const labels = ticks.map(tick => formatChartTick(tick, ticks[1] - ticks[0]));
     ticks.forEach((tick, i) => assert.ok(Math.abs(Number(labels[i]) - tick) < 1e-9, `${labels} for ${ticks}`));
