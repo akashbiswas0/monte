@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from monte._config import serialize_feed_settings, validate_feed_settings
-from monte.market_data.venue_names import canonicalize_payload
+from monte.market_data.venue_names import canonical_instrument_id, canonicalize_payload
 from monte.signal_sampling._spec import (
     JsonObject,
     json_value as _json_value,
@@ -228,7 +228,9 @@ class SignalSamplingSpec:
             instruments.update(_required_instruments(sampler, "sampler"))
         for lookahead in lookaheads:
             instruments.update(_required_instruments(lookahead, "lookahead"))
-        return [{"instrument": instrument} for instrument in sorted(instruments)]
+        # Signals already use a renamed venue's current name; samplers and lookaheads may not.
+        canonical = {canonical_instrument_id(instrument) for instrument in instruments}
+        return [{"instrument": instrument} for instrument in sorted(canonical)]
 
     @staticmethod
     def _signal_closure(values: Sequence[Any]) -> list[Signal]:

@@ -685,6 +685,18 @@ class SignalSamplingSpecTests(unittest.TestCase):
         self.assertEqual(payload["output_signals"], [input_signal.id])
         self.assertEqual(payload["feeds"], [{"instrument": "COINBASE.MONUSD"}])
 
+    def test_inferred_feeds_name_a_renamed_venue_once(self) -> None:
+        midpoint = Midpoint("KURU.MONUSDC")
+        spec = SignalSamplingSpec(
+            signals=[midpoint],
+            output_signals=[midpoint],
+            samplers=[BookSampler("KURU.MONUSDC")],
+            start_ts="2026-06-01T00:00:00Z",
+            end_ts="2026-06-01T00:01:00Z",
+        )
+
+        self.assertEqual(spec.to_dict()["feeds"], [{"instrument": "KURU1.MONUSDC"}])
+
     def test_builtin_signals_declare_required_instruments(self) -> None:
         coinbase = PriceForSize("COINBASE.MONUSD", 10000)
         okx = Midpoint("OKX.MONUSDT")
