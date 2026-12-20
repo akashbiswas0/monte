@@ -51,11 +51,15 @@ test('pool families strip native, wrapped and stable quotes before resolving ali
   }
 });
 
-test('numeric Pendle address prefixes remain part of the family', () => {
+test('Pendle families group expiries and addresses by token kind and asset', () => {
   for (const venue of ['PENDLE', 'PENDLELOB']) {
-    for (const prefix of ['123456', '654321', '9BF15C']) {
-      const market = 'PT_SUSDE_28JAN2027_' + prefix;
-      assert.equal(parts(venue + '.143.' + market).family, market);
+    for (const [market, family] of [
+      ['PT_SUSDE_28JAN2027_9BF15C', 'PT-SUSDE'],
+      ['YT_SUSDE_28JAN2027_9BF15C', 'YT-SUSDE'],
+      ['PT_SUSDE_25MAR2027_123456', 'PT-SUSDE'],
+      ['PT_USDE_28JAN2027_654321', 'PT-USDE'],
+    ]) {
+      assert.equal(parts(venue + '.143.' + market).family, family);
     }
   }
 });

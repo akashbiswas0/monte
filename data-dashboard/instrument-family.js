@@ -4,6 +4,11 @@
 function instrumentFamily(rawId, exchange) {
   // A Hyperliquid builder-dex symbol includes a namespace (XYZ.GOLDUSDCP).
   const market = String(rawId).toUpperCase().split(".").pop();
+  if (exchange === "PENDLE" || exchange === "PENDLELOB") {
+    // Group maturities and markets by token kind and yield-bearing asset.
+    const match = market.match(/^(PT|YT)_(.+)_\d{2}[A-Z]{3}\d{4}_[0-9A-F]{6}$/);
+    return match ? match[1] + "-" + match[2] : market;
+  }
   let base;
   if (["UNIV3", "UNIV4", "SLIPSTREAM"].includes(exchange)) {
     // Only CLMM symbols end in a fee or tick spacing. Pendle address

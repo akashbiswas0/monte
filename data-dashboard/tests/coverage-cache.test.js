@@ -89,18 +89,19 @@ test('the family filter groups namespaced and pool instruments by their base ass
   assert.equal(summarizeCoverage(coverage,['MON']).file_count,2);
 });
 
-test('family filters distinguish Pendle addresses and recognize native pool quotes', () => {
+test('family filters group Pendle expiries and recognize native pool quotes', () => {
   const { scanCatalogRows, summarizeCoverage } = require('../lib/coverage-core');
   const rows = [
     ['SLIPSTREAM', '99901.KNTQHYPE_200'],
     ['PENDLE', '143.PT_SUSDE_28JAN2027_123456'],
-    ['PENDLE', '143.PT_SUSDE_28JAN2027_654321'],
+    ['PENDLELOB', '143.PT_SUSDE_25MAR2027_9BF15C'],
+    ['PENDLE', '143.YT_SUSDE_28JAN2027_123456'],
   ].map(([exchange, venue_symbol]) => ({
     exchange, venue_symbol, instrument_id: exchange + '.' + venue_symbol,
     segment_start_ns: 0, segment_end_ns: 10, stream: 'events', object_key: venue_symbol, byte_size: 100,
   }));
   const coverage = scanCatalogRows({ rows, sourceLabel: 'test', startNs: 0, endNs: 10, generatedAtNs: 0 });
-  for (const family of ['KNTQ', 'PT_SUSDE_28JAN2027_123456', 'PT_SUSDE_28JAN2027_654321']) {
-    assert.equal(summarizeCoverage(coverage, [family]).file_count, 1, family);
-  }
+  assert.equal(summarizeCoverage(coverage, ['KNTQ']).file_count, 1);
+  assert.equal(summarizeCoverage(coverage, ['PT-SUSDE']).file_count, 2);
+  assert.equal(summarizeCoverage(coverage, ['YT-SUSDE']).file_count, 1);
 });
