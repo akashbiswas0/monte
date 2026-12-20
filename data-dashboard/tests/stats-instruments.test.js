@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const context = vm.createContext({});
+vm.runInContext(fs.readFileSync(require.resolve('../instrument-family.js'), 'utf8'), context);
 vm.runInContext(fs.readFileSync(require.resolve('../stats-instruments.js'), 'utf8'), context);
 const parts = context.statsInstrumentParts;
 const options = (items, filters, key) => JSON.parse(JSON.stringify(context.statsInstrumentOptions(items.map(parts), filters, key)));
@@ -36,4 +37,25 @@ test('large menus use numeric-aware labels and retain unknown URL selections', (
   const result = options(items, filters, 'family');
   assert.deepEqual(result.slice(0, 3).map(([name]) => name), ['ASSET0', 'ASSET1', 'ASSET2']);
   assert.deepEqual(result.at(-1), ['UNKNOWN', 0]);
+});
+
+test('pool families strip native, wrapped and stable quotes before resolving aliases', () => {
+  for (const [instrument, family] of [
+    ['SLIPSTREAM.99901.KNTQHYPE_200', 'KNTQ'],
+    ['UNIV3.143.MEMEMON_3000', 'MEME'],
+    ['UNIV4.143.CBBTCWETH_3000', 'BTC'],
+    ['UNIV4.999.USDCUSDT0_100', 'USDC'],
+    ['UNIV3.1.ABCETH_500', 'ABC'],
+  ]) {
+    assert.equal(parts(instrument).family, family, instrument);
+  }
+});
+
+test('numeric Pendle address prefixes remain part of the family', () => {
+  for (const venue of ['PENDLE', 'PENDLELOB']) {
+    for (const prefix of ['123456', '654321', '9BF15C']) {
+      const market = 'PT_SUSDE_28JAN2027_' + prefix;
+      assert.equal(parts(venue + '.143.' + market).family, market);
+    }
+  }
 });
