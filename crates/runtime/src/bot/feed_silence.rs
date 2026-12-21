@@ -34,7 +34,7 @@ pub(super) fn feed_age_change_to_hold(change: FeedAgeChange) -> FeedHold {
             message: format!(
                 "feed {instrument} stale: data arrived {:.1}s old (limit {}s); cancelling open orders and holding until it is fresh",
                 age_ns as f64 / 1e9,
-                stale_limit_ns / 1_000_000_000
+                stale_limit_ns as f64 / 1e9
             ),
             holds: true,
             trigger: ActionTriggerType::StaleFeed,
@@ -47,7 +47,7 @@ pub(super) fn feed_age_change_to_hold(change: FeedAgeChange) -> FeedHold {
             message: format!(
                 "feed {instrument} fresh again: data arrived {:.1}s old (under {}s)",
                 age_ns as f64 / 1e9,
-                fresh_limit_ns / 1_000_000_000
+                fresh_limit_ns as f64 / 1e9
             ),
             holds: false,
             trigger: ActionTriggerType::StaleFeed,
@@ -314,4 +314,25 @@ pub(super) fn without_seeded_recorder_snapshots(
         sequences.errors.push(unexpected_snapshot_message(drop));
     }
     packet
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn feed_age_messages_keep_fractional_limits() {
+        let stale = feed_age_change_to_hold(FeedAgeChange::Stale {
+            instrument: InstrumentId::from("OKX.TEST"),
+            age_ns: 2_000_000_000,
+            stale_limit_ns: 1_500_000_000,
+        });
+        assert!(stale.message.contains("(limit 1.5s)"), "{}", stale.message);
+        let fresh = feed_age_change_to_hold(FeedAgeChange::Fresh {
+            instrument: InstrumentId::from("OKX.TEST"),
+            age_ns: 300_000_000,
+            fresh_limit_ns: 500_000_000,
+        });
+        assert!(fresh.message.contains("(under 0.5s)"), "{}", fresh.message);
+    }
 }
