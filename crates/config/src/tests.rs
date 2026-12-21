@@ -656,7 +656,7 @@ fn rejects_invalid_runtime_and_venue_configs() {
         (
             "rejects_unknown_venue_type",
             valid_runtime_json().replace("\"type\": \"Kuru2\"", "\"type\": \"OtherVenue\""),
-            Json("OtherVenue"),
+            Json("unknown venue type OtherVenue"),
         ),
         (
             "rejects_runtime_actor_instrument_that_does_not_match_single_venue",
