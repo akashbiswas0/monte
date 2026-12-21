@@ -272,9 +272,8 @@ impl<'de> Deserialize<'de> for VenueConfig {
         let venue_type = venue_type
             .as_str()
             .ok_or_else(|| de::Error::custom("venue.type: must be a string"))?;
-        reject_fee_fields(venue_type, object).map_err(de::Error::custom)?;
         let body = Value::Object(object.clone());
-        match venue_type {
+        let parsed = match venue_type {
             "AftermathPerps" => serde_json::from_value(body).map(Self::AftermathPerps),
             "Atlas" => serde_json::from_value(body).map(Self::Atlas),
             "Based" => serde_json::from_value(body).map(Self::Based),
@@ -299,8 +298,9 @@ impl<'de> Deserialize<'de> for VenueConfig {
             "Univ3" => serde_json::from_value(body).map(Self::Univ3),
             "Univ4" => serde_json::from_value(body).map(Self::Univ4),
             other => return Err(de::Error::custom(format!("unknown venue type {other}"))),
-        }
-        .map_err(de::Error::custom)
+        };
+        reject_fee_fields(venue_type, object).map_err(de::Error::custom)?;
+        parsed.map_err(de::Error::custom)
     }
 }
 

@@ -2379,6 +2379,20 @@ fn venues_whose_fills_report_fees_refuse_fee_settings() {
     }
 }
 
+#[test]
+fn an_unknown_venue_type_with_a_fee_setting_is_reported_as_unknown() {
+    let runtime_json = valid_runtime_json().replace(
+        DEFAULT_VENUE,
+        &format!(
+            "\"venue\": {{\n    \"type\": \"HeloTrade\",\n{KURU2_VENUE},\n    \"maker_fee_bps\": 1.0\n  }}"
+        ),
+    );
+    assert_json_error_contains(
+        RuntimeConfig::from_json(&runtime_json),
+        "unknown venue type HeloTrade",
+    );
+}
+
 /// The valid runtime JSON trading KURU2, with `venue` as the venue body.
 fn kuru2_runtime_json(venue: &str) -> String {
     valid_runtime_json().replace(
