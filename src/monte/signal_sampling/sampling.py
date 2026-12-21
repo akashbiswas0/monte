@@ -58,7 +58,7 @@ def _sampler_json(sampler: Any) -> Any:
     if isinstance(sampler, Sampler):
         return sampler.to_json()
 
-    value = _json_value(sampler, signal_refs=True)
+    value = canonicalize_payload(_json_value(sampler, signal_refs=True))
     if not isinstance(value, Mapping):
         return value
 
@@ -78,7 +78,7 @@ def _lookahead_json(lookahead: Any) -> Any:
     if isinstance(lookahead, Lookahead):
         return lookahead.to_json()
 
-    value = _json_value(lookahead, signal_refs=True)
+    value = canonicalize_payload(_json_value(lookahead, signal_refs=True))
     if not isinstance(value, Mapping):
         return value
 
@@ -228,7 +228,7 @@ class SignalSamplingSpec:
             instruments.update(_required_instruments(sampler, "sampler"))
         for lookahead in lookaheads:
             instruments.update(_required_instruments(lookahead, "lookahead"))
-        # Signals already use a renamed venue's current name; samplers and lookaheads may not.
+        # Custom inputs may still declare instruments under a venue's old name.
         canonical = {canonical_instrument_id(instrument) for instrument in instruments}
         return [{"instrument": instrument} for instrument in sorted(canonical)]
 
