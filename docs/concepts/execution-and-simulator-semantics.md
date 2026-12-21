@@ -38,7 +38,8 @@ Order IDs, states, and modifies: [Order Management](order-management.md).
 
 Each replay step:
 
-1. Historical replay emits a market-data packet or `TimeClock` tick.
+1. Historical replay emits a market-data packet or `TimeClock` tick, or wakes
+   at the simulator's next order event or the Strategy's next deadline.
 2. The simulation handler advances the simulator to that timestamp and polls
    any due order events.
 3. The Strategy processes the packet or tick through the same Signal, Actor,
@@ -65,8 +66,10 @@ timestamps of historical market-data packets and scheduled `TimeClock` ticks.
 
 - Pending simulator work becomes visible when the handler calls
   `advance_to(timestamp)` with a timestamp at or after its visibility time. If
-  no packet or tick lands exactly on it, it is emitted on the next replay
-  timestamp past it.
+  no packet or tick lands exactly on it, replay wakes at that time, so the
+  Strategy answers an order event on the book it had then rather than on the
+  next packet's. Replay wakes at most once per timestamp: requests with zero
+  latency that keep answering each other wait for the next packet.
 - The simulator sees each market-data packet before the Strategy does, so a
   fill caused by the packet, if visible at or before the packet timestamp, is
   polled before the Strategy processes that packet's Signal updates.

@@ -2416,9 +2416,20 @@ class StrategySimulationTests(unittest.TestCase):
 
     def test_batch_venue_deadlines_match_single_case_replay(self) -> None:
         """Delayed acknowledgements and fill-triggered requotes keep their exact timing."""
+        self.assert_batch_matches_fixture("bybit_btcusdtp_venue_time_2026-10-26_023020_023120")
+
+    def test_order_events_between_packets_are_answered_in_time_order(self) -> None:
+        """The pool can go minutes without a packet while acks and cancels come due."""
+        name = "univ3_monusdc_3000_2026-11-29_081510_084500"
+        self.assert_batch_matches_fixture(name)
+        with (self.FIXTURES / "simulations" / name / "actions.csv").open() as handle:
+            times = [int(row["timestamp"]) for row in csv.DictReader(handle)]
+        self.assertEqual(times, sorted(times))
+
+    def assert_batch_matches_fixture(self, name: str) -> None:
         if not shutil.which("cargo"):
             self.skipTest("cargo is required to run the Rust simulation backend")
-        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120"
+        fixture = self.FIXTURES / "simulations" / name
         config = json.loads((fixture / "simulation.json").read_text())
         config["market_data_root"] = str(self.FIXTURES / "market_data")
         strategy = fixture / config.pop("strategy_path")
@@ -2511,7 +2522,7 @@ class StrategySimulationTests(unittest.TestCase):
         block's trades. The Quoter reprices with modifies, which Hyperliquid
         lets it send before the last one is answered.
 
-        12 fills on a $1 tick (0.01 BTC). Five submits reach the book after
+        13 fills on a $1 tick (0.011 BTC). Five submits reach the book after
         the price has moved through them and are rejected as post-only
         crossings. Four modifies name an order that filled before the modify
         arrived, or the new order of such a modify, and are rejected because
@@ -2525,8 +2536,8 @@ class StrategySimulationTests(unittest.TestCase):
         stats, responses = self.run_level_venue_quoter(
             "hyperliquid_btcusdcp", "HYPERLIQUID.BTCUSDCP"
         )
-        self.assertEqual(stats["num_fills"], 12)
-        self.assertAlmostEqual(stats["pass_volume"], 0.01)
+        self.assertEqual(stats["num_fills"], 13)
+        self.assertAlmostEqual(stats["pass_volume"], 0.011)
         self.assertEqual(stats["num_submit_rejects"], 9)
         self.assertEqual(stats["num_cancel_rejects"], 0)
         self.assertEqual(stats["min_position"], -0.005)
@@ -2691,12 +2702,12 @@ class StrategySimulationTests(unittest.TestCase):
                 )
 
     def test_ondo_btcusdp_simulation(self) -> None:
-        """Five fills from recorded buys and fourteen from crossing images."""
+        """Ten fills from recorded buys and thirteen from crossing images."""
         stats, responses = self.run_level_venue_quoter(
             "ondo_btcusdp", "ONDO.BTCUSDP", window="2026-12-21"
         )
-        self.assertEqual(stats["num_fills"], 19)
-        self.assertAlmostEqual(stats["pass_volume"], 0.0154)
+        self.assertEqual(stats["num_fills"], 23)
+        self.assertAlmostEqual(stats["pass_volume"], 0.0188)
         # The first print buys 0.0109 at 45650 through our better offer.
         first = next(row for row in responses if row["response_type"] == "fill")
         self.assertEqual(int(first["timestamp"]), 1797821676674525424)
@@ -2960,10 +2971,10 @@ class StrategySimulationTests(unittest.TestCase):
             "univ3_monusdc_3000_2026-11-29_081510_084500",
             "UNIV3.143.MONUSDC_3000",
         )
-        self.assertEqual(stats["num_fills"], 33)
-        self.assertAlmostEqual(stats["pass_volume"], 2600.0)
-        self.assertAlmostEqual(stats["aggr_volume"], 700.0)
-        self.assertEqual(stats["num_submit_rejects"], 42)
+        self.assertEqual(stats["num_fills"], 63)
+        self.assertAlmostEqual(stats["pass_volume"], 4500.0)
+        self.assertAlmostEqual(stats["aggr_volume"], 1800.0)
+        self.assertEqual(stats["num_submit_rejects"], 36)
 
     def test_univ4_monusdc_500_simulation_matches_fixtures(self) -> None:
         """UNIV4.143.MONUSDC_500 (0.05% fee tier), post-only modify Quoter
@@ -2974,10 +2985,10 @@ class StrategySimulationTests(unittest.TestCase):
             "univ4_monusdc_500_2026-11-29_074510_080000",
             "UNIV4.143.MONUSDC_500",
         )
-        self.assertEqual(stats["num_fills"], 66)
-        self.assertAlmostEqual(stats["pass_volume"], 5200.020376986257)
-        self.assertAlmostEqual(stats["aggr_volume"], 1100.0)
-        self.assertEqual(stats["num_submit_rejects"], 46)
+        self.assertEqual(stats["num_fills"], 80)
+        self.assertAlmostEqual(stats["pass_volume"], 6000.020376986257)
+        self.assertAlmostEqual(stats["aggr_volume"], 1700.0)
+        self.assertEqual(stats["num_submit_rejects"], 44)
 
     def test_pendle_lob_monad_pt_and_yt_simulation(self) -> None:
         """PENDLELOB PT (6 decimals, USDat) and YT (18 decimals, sUSDe) over
