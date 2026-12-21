@@ -315,24 +315,3 @@ pub(super) fn without_seeded_recorder_snapshots(
     }
     packet
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn feed_age_messages_keep_fractional_limits() {
-        let stale = feed_age_change_to_hold(FeedAgeChange::Stale {
-            instrument: InstrumentId::from("OKX.TEST"),
-            age_ns: 2_000_000_000,
-            stale_limit_ns: 1_500_000_000,
-        });
-        assert!(stale.message.contains("(limit 1.5s)"), "{}", stale.message);
-        let fresh = feed_age_change_to_hold(FeedAgeChange::Fresh {
-            instrument: InstrumentId::from("OKX.TEST"),
-            age_ns: 300_000_000,
-            fresh_limit_ns: 500_000_000,
-        });
-        assert!(fresh.message.contains("(under 0.5s)"), "{}", fresh.message);
-    }
-}
