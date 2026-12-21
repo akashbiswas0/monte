@@ -72,7 +72,7 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 /// The venue closes a connection it has heard nothing on for 2 minutes; ping
 /// well inside that. Websocket pings do not count against message limits.
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(20);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(if cfg!(test) { 100 } else { 20_000 });
 /// No frame at all for this long, pongs included, means the connection is
 /// dead.
 const SILENCE_LIMIT: Duration = Duration::from_secs(60);
@@ -83,6 +83,8 @@ const SEND_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTH_LIFETIME_S: i64 = 7 * 60 * 60;
 /// How often the connection is replaced, to renew its subscriptions' auth.
 const CONNECTION_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
+/// How long to keep reading a replaced connection for updates still on it.
+const RENEWAL_DRAIN_LIMIT: Duration = Duration::from_secs(5);
 /// A read's auth token is renewed once this old.
 const AUTH_REUSE: Duration = Duration::from_secs(60 * 60);
 /// How long shutdown waits for in-flight WS send replies and a final flush of
@@ -739,6 +741,10 @@ impl Session {
                 connected: true,
             });
         }
+        self.on_account_frame(&message)
+    }
+
+    fn on_account_frame(&mut self, message: &WsFrame<'_>) -> Result<(), SessionEnd> {
         let events = self
             .orders
             .on_ws_frame(
@@ -809,13 +815,35 @@ impl Session {
         match open_session(&self.websocket_url, &self.rest, market, &token).await {
             Ok(socket) => {
                 let old = std::mem::replace(&mut self.socket, socket);
-                drop(old);
                 self.opened = Instant::now();
                 self.last_frame = Instant::now();
-                Ok(())
+                self.drain_replaced(old).await
             }
             // Recovery reconnects, and settles anything missed meanwhile.
             Err(error) => Err(disconnected(format!("Lighter renewal failed: {error}"))),
+        }
+    }
+
+    /// Close a replaced connection and apply the updates sent on it while the
+    /// new one was opening. One sent on both is applied once.
+    async fn drain_replaced(&mut self, mut old: Socket) -> Result<(), SessionEnd> {
+        if let Err(error) = old.send(Message::Close(None)).await {
+            eprintln!("Lighter replaced socket close failed: {error}");
+        }
+        let deadline = Instant::now() + RENEWAL_DRAIN_LIMIT;
+        loop {
+            let text = match tokio::time::timeout_at(deadline, old.next()).await {
+                Ok(Some(Ok(Message::Text(text)))) => text,
+                Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => return Ok(()),
+                Ok(Some(Ok(_))) => continue,
+                Err(_) => {
+                    eprintln!("Lighter replaced socket did not close within {RENEWAL_DRAIN_LIMIT:?}");
+                    return Ok(());
+                }
+            };
+            if let Ok(message) = serde_json::from_str::<WsFrame<'_>>(&text) {
+                self.on_account_frame(&message)?;
+            }
         }
     }
 
@@ -1057,8 +1085,12 @@ impl RestingAtStartup for RestingLighterOrders<'_> {
     }
 }
 
+/// A session past its connection's lifetime, which starts once `begin` ends.
 #[cfg(test)]
-pub(super) fn spawn_for_renewal(config: LighterLiveConfig) -> Result<WorkerVenue, ExecutionError> {
+pub(super) fn spawn_for_renewal(
+    config: LighterLiveConfig,
+    begin: tokio::sync::oneshot::Receiver<()>,
+) -> Result<WorkerVenue, ExecutionError> {
     let (commands, rx) = mpsc::channel(COMMAND_CAPACITY);
     spawn_session(
         VENUE,
@@ -1076,7 +1108,10 @@ pub(super) fn spawn_for_renewal(config: LighterLiveConfig) -> Result<WorkerVenue
                 output,
             )?;
             session.opened -= CONNECTION_LIFETIME;
-            Ok(session.run())
+            Ok(async move {
+                let _ = begin.await;
+                session.run().await;
+            })
         },
     )
 }

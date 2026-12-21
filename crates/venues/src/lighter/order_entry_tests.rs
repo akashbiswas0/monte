@@ -1188,6 +1188,8 @@ struct MockSocket {
     send_replies: Arc<Mutex<VecDeque<Value>>>,
     hold_sends: Arc<std::sync::atomic::AtomicBool>,
     held_replies: Arc<Mutex<Vec<Value>>>,
+    /// Sent on the old connection just as a new one connects.
+    late_on_old: Arc<Mutex<Option<Value>>>,
 }
 
 impl MockSocket {
@@ -1197,14 +1199,17 @@ impl MockSocket {
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let (received_tx, received) = std_mpsc::channel();
         let (pongs_tx, pongs) = std_mpsc::channel();
-        let connections = Arc::new(Mutex::new(Vec::new()));
+        let connections: Arc<Mutex<Vec<tokio::sync::mpsc::UnboundedSender<MockAction>>>> =
+            Arc::default();
         let send_replies = Arc::new(Mutex::new(VecDeque::new()));
         let hold_sends = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let held_replies = Arc::new(Mutex::new(Vec::new()));
+        let late_on_old = Arc::new(Mutex::new(None));
         let shared = connections.clone();
         let shared_replies = send_replies.clone();
         let shared_hold = hold_sends.clone();
         let shared_held = held_replies.clone();
+        let shared_late = late_on_old.clone();
         thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1214,7 +1219,13 @@ impl MockSocket {
                 let listener = tokio::net::TcpListener::from_std(listener).unwrap();
                 while let Ok((stream, _)) = listener.accept().await {
                     let (to_client, from_test) = tokio::sync::mpsc::unbounded_channel();
-                    shared.lock().unwrap().push(to_client);
+                    let mut connections = shared.lock().unwrap();
+                    if let Some(late) = shared_late.lock().unwrap().take() {
+                        let old = connections.last().unwrap();
+                        old.send(MockAction::Text(late)).unwrap();
+                    }
+                    connections.push(to_client);
+                    drop(connections);
                     tokio::spawn(serve(
                         stream,
                         received_tx.clone(),
@@ -1235,6 +1246,7 @@ impl MockSocket {
             send_replies,
             hold_sends,
             held_replies,
+            late_on_old,
         }
     }
 
@@ -3233,12 +3245,46 @@ fn lost_taker_socket_reconciles_open_maker_order() {
 fn split_keys_renew_only_the_authenticated_socket() {
     let socket = MockSocket::start();
     let api = MockApi::start();
-    let mut venue = super::live::spawn_for_renewal(split_live_config(&socket, &api)).unwrap();
+    let (_, begin) = tokio::sync::oneshot::channel();
+    let mut venue =
+        super::live::spawn_for_renewal(split_live_config(&socket, &api), begin).unwrap();
     socket.expect_subscription("account_tx");
     socket.expect_subscription("account_tx");
     assert_eq!(socket.connection_count(), 3);
     venue.submit(ioc("take", Side::Buy, 0.0102, 2500.)).unwrap();
     assert_eq!(socket.expect_send().txs()[0].1["ApiKeyIndex"], 5);
+}
+
+/// A fill Lighter sends on the old connection while a renewal opens the new
+/// one is applied, not dropped with the old socket.
+#[test]
+fn renewal_applies_a_fill_sent_on_the_old_connection() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    // Renewal waits for the held reply.
+    socket.hold_sends();
+    let (begin, begun) = tokio::sync::oneshot::channel();
+    let mut venue = super::live::spawn_for_renewal(live_config(&socket, &api), begun).unwrap();
+    venue
+        .submit(submit("o1", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
+    begin.send(()).unwrap();
+    let index = socket.expect_send().txs()[0].1["ClientOrderIndex"]
+        .as_i64()
+        .unwrap();
+    socket.send(ws_order(index, 700, "open", "0.0"));
+    wait_for(&mut venue, |events| !events.is_empty());
+
+    let fill = trade_json(1, index, 700, Side::Buy, "1000.0", true);
+    *socket.late_on_old.lock().unwrap() = Some(trades(vec![fill]));
+    socket.release_sends();
+    let events = wait_for(&mut venue, |events| !events.is_empty());
+    assert!(
+        matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }] if *quantity == 1000.0),
+        "{events:?}"
+    );
+    assert_eq!(socket.connection_count(), 2);
+    venue.check_health().unwrap();
 }
 
 #[test]
