@@ -84,6 +84,21 @@ class BackpopulateMissingKuruDataTests(unittest.TestCase):
                 with self.subTest(contents=contents), self.assertRaises(SystemExit):
                     backpopulate.load_markets(path)
 
+    def test_writer_runs_kuru_recorder_from_its_package(self) -> None:
+        from unittest import mock
+
+        with mock.patch("subprocess.run") as run:
+            backpopulate.run_writer(
+                tmp_root=Path("backpopulate"),
+                start_block=1,
+                end_block=2,
+                write_start_ns=0,
+                write_end_ns=1,
+            )
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--bin") + 1], "kuru_recorder")
+        self.assertEqual(command[command.index("-p") + 1], "monte-market-data-recorder")
+
     def test_rpc_history_client_delegates_with_user_agent(self) -> None:
         import io
         import json

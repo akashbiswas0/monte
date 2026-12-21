@@ -423,7 +423,7 @@ def run_writer(
         "run",
         "-q",
         "-p",
-        "monte-market-data",
+        "monte-market-data-recorder",
         "--bin",
         "kuru_recorder",
     ]
