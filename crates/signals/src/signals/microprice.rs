@@ -29,33 +29,15 @@
 
 use monte_config::SignalConfig;
 use monte_core::{InstrumentId, Side, SignalId};
-use monte_feed::{Feed, FeedBookLevel, FeedBookUpdate, FeedMultiLevelBookUpdate};
+use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
-use crate::own_orders::OwnRestingOrders;
+use crate::own_orders::{
+    KEPT_LEVELS, KeptLevel, OwnRestingOrders, keep_levels, levels_without_own,
+};
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
     optional_bool_param, required_id, required_string_param,
 };
-
-/// Levels per side kept, with `exclude_own_orders`, to recompute when only
-/// our orders change. Our orders rest on a handful of levels at most; a side
-/// whose kept levels are all ours is treated as empty.
-const KEPT_LEVELS: usize = 16;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Level {
-    price: f64,
-    quantity: f64,
-}
-
-impl From<&FeedBookLevel> for Level {
-    fn from(level: &FeedBookLevel) -> Self {
-        Self {
-            price: level.price,
-            quantity: level.quantity(),
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 struct MicropriceSignal {
@@ -65,8 +47,8 @@ struct MicropriceSignal {
     own_resting_order_subscriptions: Vec<InstrumentId>,
     /// The book's best levels at the last book update, kept only with
     /// `exclude_own_orders`.
-    bids: Vec<Level>,
-    asks: Vec<Level>,
+    bids: Vec<KeptLevel>,
+    asks: Vec<KeptLevel>,
     value: SignalValue,
     is_valid: bool,
     dependencies: Vec<SignalId>,
@@ -126,12 +108,12 @@ impl MicropriceSignal {
 
     fn update_from_book(&mut self, ctx: &SignalContext, feed: &Feed) -> SignalUpdate {
         let next = if self.excludes_own_orders() {
-            keep_levels(&mut self.bids, feed.buy_book().levels());
-            keep_levels(&mut self.asks, feed.sell_book().levels());
+            keep_levels(&mut self.bids, feed.buy_book().levels(), KEPT_LEVELS);
+            keep_levels(&mut self.asks, feed.sell_book().levels(), KEPT_LEVELS);
             self.from_kept_levels(ctx.own_resting_orders(&self.instrument))
         } else {
-            let bid = feed.buy_book().best().map(Level::from);
-            let ask = feed.sell_book().best().map(Level::from);
+            let bid = feed.buy_book().best().map(KeptLevel::from);
+            let ask = feed.sell_book().best().map(KeptLevel::from);
             microprice(bid, ask)
         };
         self.set_number_and_validity(next)
@@ -139,35 +121,13 @@ impl MicropriceSignal {
 
     fn from_kept_levels(&self, own: Option<&OwnRestingOrders>) -> Option<f64> {
         microprice(
-            best_without_own(&self.bids, Side::Buy, own),
-            best_without_own(&self.asks, Side::Sell, own),
+            levels_without_own(&self.bids, Side::Buy, own).next(),
+            levels_without_own(&self.asks, Side::Sell, own).next(),
         )
     }
 }
 
-fn keep_levels<'a>(kept: &mut Vec<Level>, levels: impl IntoIterator<Item = &'a FeedBookLevel>) {
-    kept.clear();
-    kept.extend(levels.into_iter().take(KEPT_LEVELS).map(Level::from));
-}
-
-/// The side's best level once our quantity is taken off each level, skipping
-/// any it empties.
-fn best_without_own(levels: &[Level], side: Side, own: Option<&OwnRestingOrders>) -> Option<Level> {
-    let Some(own) = own.filter(|own| !own.levels(side).is_empty()) else {
-        return levels.first().copied();
-    };
-    levels.iter().find_map(|level| {
-        let quantity = level.quantity - own.quantity_at(side, level.price);
-        // What is left after taking off our own whole quantity is rounding,
-        // not someone else's order.
-        (quantity > level.quantity * 1e-9).then_some(Level {
-            price: level.price,
-            quantity,
-        })
-    })
-}
-
-fn microprice(bid: Option<Level>, ask: Option<Level>) -> Option<f64> {
+fn microprice(bid: Option<KeptLevel>, ask: Option<KeptLevel>) -> Option<f64> {
     let (bid, ask) = (bid?, ask?);
     let usable = bid.price > 0.0
         && ask.price > 0.0
