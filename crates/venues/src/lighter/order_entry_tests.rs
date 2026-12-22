@@ -1152,6 +1152,9 @@ enum MockAction {
     Text(Value),
     Ping(Vec<u8>),
     Close,
+    CloseAndWait,
+    Abort,
+    Stall,
 }
 
 struct WsSend {
@@ -1188,8 +1191,8 @@ struct MockSocket {
     send_replies: Arc<Mutex<VecDeque<Value>>>,
     hold_sends: Arc<std::sync::atomic::AtomicBool>,
     held_replies: Arc<Mutex<Vec<Value>>>,
-    /// Sent on the old connection just as a new one connects.
-    late_on_old: Arc<Mutex<Option<Value>>>,
+    /// Action on the old connection just as a new one connects.
+    late_on_old: Arc<Mutex<Option<MockAction>>>,
 }
 
 impl MockSocket {
@@ -1222,7 +1225,7 @@ impl MockSocket {
                     let mut connections = shared.lock().unwrap();
                     if let Some(late) = shared_late.lock().unwrap().take() {
                         let old = connections.last().unwrap();
-                        old.send(MockAction::Text(late)).unwrap();
+                        old.send(late).unwrap();
                     }
                     connections.push(to_client);
                     drop(connections);
@@ -1375,7 +1378,12 @@ async fn serve(
                         let _ = pongs.send(payload.to_vec());
                         continue;
                     }
-                    None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
+                    Some(Ok(Message::Close(_))) => {
+                        // Flush tungstenite's queued close reply before dropping the stream.
+                        let _ = socket.flush().await;
+                        return;
+                    }
+                    None | Some(Err(_)) => return,
                     Some(Ok(_)) => continue,
                 };
                 let request: Value = serde_json::from_str(&text).unwrap();
@@ -1422,6 +1430,24 @@ async fn serve(
                 }
                 Some(MockAction::Ping(payload)) => {
                     socket.send(Message::Ping(payload.into())).await.unwrap();
+                }
+                Some(MockAction::CloseAndWait) => {
+                    // A queued heartbeat Pong is no proof of overlap. Keep TCP open
+                    // so the client can still write after the peer initiates Close.
+                    socket.send(Message::Pong(Vec::new().into())).await.unwrap();
+                    socket.close(None).await.unwrap();
+                    while let Some(Ok(frame)) = socket.next().await {
+                        if frame.is_close() {
+                            break;
+                        }
+                    }
+                    return;
+                }
+                Some(MockAction::Abort) => return,
+                Some(MockAction::Stall) => {
+                    // Leave the connection open without answering the renewal probe.
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    return;
                 }
                 Some(MockAction::Close) | None => {
                     let _ = socket.close(None).await;
@@ -3255,16 +3281,14 @@ fn split_keys_renew_only_the_authenticated_socket() {
     assert_eq!(socket.expect_send().txs()[0].1["ApiKeyIndex"], 5);
 }
 
-/// A fill Lighter sends on the old connection while a renewal opens the new
-/// one is applied, not dropped with the old socket.
-#[test]
-fn renewal_applies_a_fill_sent_on_the_old_connection() {
-    let socket = MockSocket::start();
-    let api = MockApi::start();
+fn open_order_before_renewal(
+    socket: &MockSocket,
+    api: &MockApi,
+) -> (crate::worker::WorkerVenue, ClientIndex) {
     // Renewal waits for the held reply.
     socket.hold_sends();
     let (begin, begun) = tokio::sync::oneshot::channel();
-    let mut venue = super::live::spawn_for_renewal(live_config(&socket, &api), begun).unwrap();
+    let mut venue = super::live::spawn_for_renewal(live_config(socket, api), begun).unwrap();
     venue
         .submit(submit("o1", Side::Buy, 0.0098, 2500.0))
         .unwrap();
@@ -3274,17 +3298,79 @@ fn renewal_applies_a_fill_sent_on_the_old_connection() {
         .unwrap();
     socket.send(ws_order(index, 700, "open", "0.0"));
     wait_for(&mut venue, |events| !events.is_empty());
+    (venue, index)
+}
 
+/// A fill Lighter sends on the old connection while a renewal opens the new
+/// one is applied, not dropped with the old socket.
+#[test]
+fn renewal_applies_a_fill_sent_on_the_old_connection() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let (mut venue, index) = open_order_before_renewal(&socket, &api);
     let fill = trade_json(1, index, 700, Side::Buy, "1000.0", true);
-    *socket.late_on_old.lock().unwrap() = Some(trades(vec![fill]));
+    *socket.late_on_old.lock().unwrap() = Some(MockAction::Text(trades(vec![fill])));
     socket.release_sends();
     let events = wait_for(&mut venue, |events| !events.is_empty());
     assert!(
         matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }] if *quantity == 1000.0),
         "{events:?}"
     );
+    // Wait for the worker to finish draining and service the replacement.
+    socket.send_ping(vec![1]);
+    assert_eq!(socket.expect_pong(), vec![1]);
     assert_eq!(socket.connection_count(), 2);
     venue.check_health().unwrap();
+}
+
+fn assert_renewal_recovers_missed_fill(action: MockAction) {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let (mut venue, index) = open_order_before_renewal(&socket, &api);
+    api.reply(
+        "accountInactiveOrders",
+        json!({"code": 200, "orders": [
+            order_json(index, 700, "canceled", "2500.0", "1000.0"),
+        ]}),
+    );
+    let now_ms = now_timestamp_ns() / 1_000_000;
+    api.reply(
+        "trades",
+        json!({"code": 200, "trades": [
+            trade_json_at(1, index, 700, Side::Buy, "1000.0", true, now_ms),
+        ]}),
+    );
+    api.reply("account", account_reply("1000.0"));
+    *socket.late_on_old.lock().unwrap() = Some(action);
+    socket.release_sends();
+
+    let events = wait_for(&mut venue, |events| events.len() >= 2);
+    assert!(
+        matches!(events.as_slice(), [OrderEvent::Filled { quantity, .. }, OrderEvent::Expired { .. }] if *quantity == 1000.0),
+        "{events:?}"
+    );
+    assert_eq!(socket.connection_count(), 3);
+    venue.check_health().unwrap();
+}
+
+#[test]
+fn renewal_recovers_a_missed_fill_when_the_peer_closes_before_subscription() {
+    assert_renewal_recovers_missed_fill(MockAction::CloseAndWait);
+}
+
+#[test]
+fn renewal_recovers_a_missed_fill_after_an_abrupt_disconnect() {
+    assert_renewal_recovers_missed_fill(MockAction::Abort);
+}
+
+#[test]
+fn renewal_recovers_a_missed_fill_after_a_malformed_frame() {
+    assert_renewal_recovers_missed_fill(MockAction::Text(json!({"type": 42})));
+}
+
+#[test]
+fn renewal_recovers_a_missed_fill_when_the_old_socket_stalls() {
+    assert_renewal_recovers_missed_fill(MockAction::Stall);
 }
 
 #[test]

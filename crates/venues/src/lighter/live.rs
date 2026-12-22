@@ -62,7 +62,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::{Message, protocol::frame::coding::CloseCode};
 
 const VENUE: &str = "Lighter";
 
@@ -83,8 +83,8 @@ const SEND_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTH_LIFETIME_S: i64 = 7 * 60 * 60;
 /// How often the connection is replaced, to renew its subscriptions' auth.
 const CONNECTION_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
-/// How long to keep reading a replaced connection for updates still on it.
-const RENEWAL_DRAIN_LIMIT: Duration = Duration::from_secs(5);
+/// Total time to verify overlap, drain updates and close the old socket.
+const RENEWAL_DRAIN_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// A read's auth token is renewed once this old.
 const AUTH_REUSE: Duration = Duration::from_secs(60 * 60);
 /// How long shutdown waits for in-flight WS send replies and a final flush of
@@ -729,6 +729,10 @@ impl Session {
             self.output.emit_all(events);
             return Ok(());
         }
+        self.on_account_frame(&message, &text)
+    }
+
+    fn on_account_frame(&mut self, message: &WsFrame<'_>, text: &str) -> Result<(), SessionEnd> {
         if let Some(error) = message.error.filter(|raw| raw.get() != "null") {
             return Err(SessionEnd::Fatal {
                 error: ExecutionError::new(format!("Lighter websocket error: {error}")),
@@ -741,10 +745,6 @@ impl Session {
                 connected: true,
             });
         }
-        self.on_account_frame(&message)
-    }
-
-    fn on_account_frame(&mut self, message: &WsFrame<'_>) -> Result<(), SessionEnd> {
         let events = self
             .orders
             .on_ws_frame(
@@ -827,24 +827,68 @@ impl Session {
     /// Close a replaced connection and apply the updates sent on it while the
     /// new one was opening. One sent on both is applied once.
     async fn drain_replaced(&mut self, mut old: Socket) -> Result<(), SessionEnd> {
-        if let Err(error) = old.send(Message::Close(None)).await {
-            eprintln!("Lighter replaced socket close failed: {error}");
-        }
+        // The replacement handshake consumes snapshots without applying them.
+        // If the drain is incomplete, reconcile against trade history.
         let deadline = Instant::now() + RENEWAL_DRAIN_LIMIT;
-        loop {
+        let timed_out = || disconnected("Lighter renewal drain timed out".to_owned());
+        // A peer Close could have been queued before the replacement subscribed.
+        // Only a Pong for this probe proves the old socket was still live then.
+        // Heartbeat Pings have empty payloads.
+        let probe = now_timestamp_ns().to_be_bytes();
+        let mut overlap_confirmed = false;
+        tokio::time::timeout_at(deadline, old.send(Message::Ping(probe.to_vec().into())))
+            .await
+            .map_err(|_| timed_out())?
+            .map_err(|error| disconnected(format!("Lighter renewal ping failed: {error}")))?;
+        // A ready stream can keep winning over timeout_at even past the deadline.
+        while Instant::now() < deadline {
             let text = match tokio::time::timeout_at(deadline, old.next()).await {
                 Ok(Some(Ok(Message::Text(text)))) => text,
-                Ok(None | Some(Err(_) | Ok(Message::Close(_)))) => return Ok(()),
-                Ok(Some(Ok(_))) => continue,
-                Err(_) => {
-                    eprintln!("Lighter replaced socket did not close within {RENEWAL_DRAIN_LIMIT:?}");
+                Ok(Some(Ok(Message::Pong(payload))))
+                    if !overlap_confirmed && payload[..] == probe =>
+                {
+                    overlap_confirmed = true;
+                    tokio::time::timeout_at(deadline, old.send(Message::Close(None)))
+                        .await
+                        .map_err(|_| timed_out())?
+                        .map_err(|error| {
+                            disconnected(format!("Lighter replaced socket close failed: {error}"))
+                        })?;
+                    continue;
+                }
+                Ok(Some(Ok(Message::Close(frame)))) => {
+                    if !overlap_confirmed {
+                        return Err(disconnected(
+                            "Lighter replaced socket closed before renewal pong".to_owned(),
+                        ));
+                    }
+                    if let Some(frame) = frame
+                        && frame.code != CloseCode::Normal
+                    {
+                        return Err(disconnected(format!(
+                            "Lighter replaced socket closed: {frame}"
+                        )));
+                    }
                     return Ok(());
                 }
+                Ok(Some(Ok(_))) => continue,
+                Ok(Some(Err(error))) => {
+                    return Err(disconnected(format!(
+                        "Lighter renewal drain failed: {error}"
+                    )));
+                }
+                Ok(None) => {
+                    return Err(disconnected(
+                        "Lighter replaced socket ended without close".to_owned(),
+                    ));
+                }
+                Err(_) => break,
             };
-            if let Ok(message) = serde_json::from_str::<WsFrame<'_>>(&text) {
-                self.on_account_frame(&message)?;
-            }
+            let message = serde_json::from_str(&text)
+                .map_err(|error| disconnected(format!("Lighter invalid renewal frame: {error}")))?;
+            self.on_account_frame(&message, &text)?;
         }
+        Err(timed_out())
     }
 
     /// A maker sweep can overtake a non-post-only GTC. When such an order
