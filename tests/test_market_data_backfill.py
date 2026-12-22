@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
@@ -413,6 +414,37 @@ class MarketDataBackfillTests(unittest.TestCase):
             promote()
             self.assertEqual((archive / segment).read_bytes(), b"closed")
             self.assertEqual(len([path for path in archive.rglob("*") if path.is_file()]), 1)
+
+    def test_failed_overlapping_promotion_cannot_truncate_completed_copy(self) -> None:
+        with TemporaryDirectory() as tmp:
+            staging, archive = Path(tmp) / "staging", Path(tmp) / "archive"
+            segment = "db/equsm/events/SPY/2026/09/18/100_200.avro"
+            (staging / segment).parent.mkdir(parents=True)
+            (staging / segment).write_bytes(b"closed")
+
+            def promote() -> None:
+                promote_closed_segments(
+                    staging_market_data_root=staging,
+                    target_market_data_root=archive,
+                    exchange_subdir="db",
+                )
+
+            def fail_copy(source: Path, target: Path) -> None:
+                target.write_bytes(b"cl")
+                raise OSError("No space left on device")
+
+            def copy_then_overlap(source: Path, target: Path) -> None:
+                shutil.copyfile(source, target)
+                # Start a second promotion before the first publishes its copy.
+                with patch("monte.market_data.backfill.shutil.copy2", fail_copy):
+                    with self.assertRaisesRegex(OSError, "No space left"):
+                        promote()
+
+            with patch("monte.market_data.backfill.shutil.copy2", copy_then_overlap):
+                promote()
+
+            self.assertEqual((archive / segment).read_bytes(), b"closed")
+            self.assertEqual(list(archive.rglob("*.partial")), [])
 
     def test_execute_promotes_closed_segments_from_staging(self) -> None:
         with TemporaryDirectory() as tmp:

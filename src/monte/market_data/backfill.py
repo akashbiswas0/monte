@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -548,10 +549,16 @@ def promote_closed_segments(
                 continue
             if not overwrite:
                 raise FileExistsError(f"target segment already exists with different content: {target}")
-        # Not a segment name, so replay never reads a copy that was cut short.
-        partial = target.with_suffix(".partial")
-        shutil.copy2(source, partial)
-        partial.replace(target)
+        # Overlapping promotions must never write to the same temporary file.
+        with tempfile.NamedTemporaryFile(
+            dir=target.parent, suffix=".partial", delete=False
+        ) as tmp:
+            partial = Path(tmp.name)
+        try:
+            shutil.copy2(source, partial)
+            partial.replace(target)
+        finally:
+            partial.unlink(missing_ok=True)
         copied.append(str(target))
     return PromotionResult(copied=tuple(copied), skipped_existing=tuple(skipped_existing))
 
