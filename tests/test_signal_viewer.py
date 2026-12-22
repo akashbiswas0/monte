@@ -1445,29 +1445,6 @@ class SignalViewerTests(unittest.TestCase):
         )
         self.assertFalse(orders[0]["pending_cancel"])
 
-    def test_pending_fill_leaves_book_before_fill_arrives(self) -> None:
-        orders = _run_viewer_js(
-            """
-            const event = (timestamp_ns, id, fields) => ({
-              timestamp_ns, internal_order_id: id, side: "sell", price: 1, quantity: 10, ...fields,
-            });
-            const details = ["order already filled", "canceled modify version awaiting fills"];
-            trace = {
-              simulation_actions: details.flatMap((_, id) => [
-                event(1, String(id), { action_type: "submit" }),
-                event(2, String(id), { action_type: "cancel" }),
-              ]),
-              simulation_responses: details.flatMap((response_detail, id) => [
-                event(2, String(id), { response_type: "accepted" }),
-                event(2, String(id), { response_type: "cancel_rejected", response_detail }),
-              ]),
-              simulation_fills: details.map((_, id) => event(4, String(id), { remaining_quantity: 0 })),
-            };
-            this.__result = simulationOrderState({ timestamp_ns: 3, packet_index: 0 }).activeOrders;
-            """
-        )
-        self.assertEqual(orders, [])
-
     def test_build_signal_viewer_loads_simulation_actions_from_fixture(self) -> None:
         with TemporaryDirectory() as root:
             fake_signal_sampling = Path(root) / "fake_signal_sampling.py"

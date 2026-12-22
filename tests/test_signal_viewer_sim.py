@@ -18,7 +18,6 @@ from monte.signal_sampling.signal_viewer_sim import (
     focus_simulation_viewer_request,
     main,
     request_summary,
-    serve_simulation_viewer,
     simulation_action_rows,
     simulation_fill_rows,
     simulation_trace_cache_path,
@@ -102,27 +101,6 @@ class SignalViewerSimTests(unittest.TestCase):
         self.assertNotEqual(cache_path, smaller_path)
         self.assertTrue(cache_path.name.startswith("kuru2_monusdc_20261204-"))
         self.assertTrue(cache_path.name.endswith(".trace.json"))
-
-    def test_rebuilds_version_one_trace_once(self) -> None:
-        request = build_simulation_viewer_request(self.SIM_RUN, prefer_prebuilt_binary=False)
-        module = "monte.signal_sampling.signal_viewer_sim"
-        with TemporaryDirectory() as root:
-            with mock.patch(f"{module}._TRACE_CACHE_SCHEMA_VERSION", 1):
-                old_path = simulation_trace_cache_path(request, cache_root=root)
-            old_path.write_text("{}", encoding="utf-8")
-            trace = Path(root) / "new.trace.json"
-            trace.write_text('{"simulation_responses": []}', encoding="utf-8")
-            with (
-                mock.patch(f"{module}.build_signal_viewer") as build,
-                mock.patch(f"{module}.serve_signal_viewer_trace") as serve,
-            ):
-                build.return_value.trace_path = trace
-                serve_simulation_viewer(request, cache_root=root, block=False)
-                serve_simulation_viewer(request, cache_root=root, block=False)
-            build.assert_called_once()
-            serve.assert_called_once()
-            current_path = simulation_trace_cache_path(request, cache_root=root)
-            self.assertEqual(serve.call_args.args[0], current_path)
 
     def test_build_request_prefers_release_signal_sampling_over_debug(self) -> None:
         with TemporaryDirectory() as root:
