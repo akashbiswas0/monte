@@ -331,6 +331,9 @@ are uniform across venues:
 
    Rejects unknown config keys by name (so a misspelt limit like
    `max_short_postion` fails here instead of trading without a short limit).
+   Warns when an Actor is valued with a book the strategy quotes, our own orders
+   included: see `exclude_own_orders` in
+   [`Midpoint`](../signals/midpoint.md#behavior-and-validity).
 
 2. **Venue pre-check** (loads secrets, opens [output files](#output-files),
    takes the wallet lock, and runs venue startup checks including resting-order
