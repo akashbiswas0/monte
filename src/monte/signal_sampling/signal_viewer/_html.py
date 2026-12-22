@@ -2199,7 +2199,13 @@ function simulationOrderState(frame) {{
         const internalOrderId = internalOrderText(record);
         if (internalOrderId) activeOrders.delete(internalOrderId);
       }} else if (responseType === "cancel_rejected") {{
-        const order = activeOrders.get(internalOrderText(record));
+        const internalOrderId = internalOrderText(record);
+        // Pending fill orders are already off the book when the cancel is rejected.
+        if (["order already filled", "canceled modify version awaiting fills"].includes(record.response_detail)) {{
+          activeOrders.delete(internalOrderId);
+          continue;
+        }}
+        const order = activeOrders.get(internalOrderId);
         if (order) {{
           order.pending_cancel = false;
           order.status = order.acknowledged ? "resting" : "pending_submit";

@@ -39,6 +39,7 @@ DEFAULT_TRADED_BOOK_DEPTH = 20
 DEFAULT_FOCUS_BEFORE = "2s"
 DEFAULT_FOCUS_AFTER = "2s"
 DEFAULT_EVENT_LIST_LIMIT = 50
+_TRACE_CACHE_SCHEMA_VERSION = 2
 NS_PER_SECOND = 1_000_000_000
 _DURATION_UNITS_NS = {
     "ns": 1,
@@ -446,7 +447,7 @@ def simulation_trace_cache_path(
     if not root.is_absolute():
         root = _repo_root(None) / root
     payload = {
-        "schema_version": 1,
+        "schema_version": _TRACE_CACHE_SCHEMA_VERSION,
         "run_dir": str(request.run_dir),
         "simulation": _file_hash(request.simulation_path),
         "strategy": _file_hash(request.strategy_path),
