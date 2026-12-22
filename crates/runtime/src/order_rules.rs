@@ -540,7 +540,6 @@ mod tests {
             },
             rounding: monte_venues::polymarket::units::TickRounding::from_tick_str("0.01").unwrap(),
             min_order_size: 5.0,
-            taker_fee: Default::default(),
         };
         let rules = polymarket_order_rules(&info);
         assert_eq!(rules.size_units, Some(100.0));

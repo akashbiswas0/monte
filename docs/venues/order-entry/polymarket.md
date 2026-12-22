@@ -63,11 +63,12 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 Startup, before any order:
 
 1. Claims API key, EOA signer, and (if distinct) funder account wallet locks.
-2. Resolves `token_id` via `GET /book?token_id=...` and `GET /markets/{condition_id}`, verifying the canonical instrument ID, active order book (`!closed`, `!archived`), and configured `tick_size`, and reads the market's taker fee from `GET /clob-markets/{condition_id}`.
+2. Resolves `token_id` via `GET /book?token_id=...` and `GET /markets/{condition_id}`, verifying the canonical instrument ID, active order book (`!closed`, `!archived`), and configured `tick_size`.
 3. Lists all open orders via `GET /data/orders`: cancels resting orders on this `token_id` via `DELETE /cancel-market-orders` and refuses to start if any order rests on another asset.
-4. Seeds existing trade IDs from `GET /data/trades` and reads the starting `CONDITIONAL` share balance from `GET /balance-allowance`.
-5. Opens and subscribes to the authenticated User WebSocket for `condition_id`.
-6. When heartbeats are enabled, requires an accepted heartbeat before accepting orders. The timer covers all markets sharing the API key.
+4. Reads the market's taker fee from `GET /clob-markets/{condition_id}`. A failed request stops startup after resting orders have been cancelled.
+5. Seeds existing trade IDs from `GET /data/trades` and reads the starting `CONDITIONAL` share balance from `GET /balance-allowance`.
+6. Opens and subscribes to the authenticated User WebSocket for `condition_id`.
+7. When heartbeats are enabled, requires an accepted heartbeat before accepting orders. The timer covers all markets sharing the API key.
 
 Shutdown:
 

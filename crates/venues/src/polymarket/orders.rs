@@ -717,8 +717,10 @@ impl PolymarketOrderTracker {
                 let price: f64 = price_str.parse().unwrap_or(0.0);
                 let qty: f64 = size_str.parse().unwrap_or(0.0);
                 if price.is_finite() && price > 0.0 && qty.is_finite() && qty > 0.0 {
+                    let fee_quote = self.taker_fee.fee_quote(price_str, size_str).ok_or_else(|| {
+                        ExecutionError::new(format!("invalid Polymarket taker fee for trade {trade_id}"))
+                    })?;
                     self.seen_fills.insert(key);
-                    let fee_quote = self.taker_fee.fee_quote(price, qty);
                     events.extend(self.record_fill(
                         taker_id,
                         trade_id,
