@@ -548,7 +548,10 @@ def promote_closed_segments(
                 continue
             if not overwrite:
                 raise FileExistsError(f"target segment already exists with different content: {target}")
-        shutil.copy2(source, target)
+        # Not a segment name, so replay never reads a copy that was cut short.
+        partial = target.with_suffix(".partial")
+        shutil.copy2(source, partial)
+        partial.replace(target)
         copied.append(str(target))
     return PromotionResult(copied=tuple(copied), skipped_existing=tuple(skipped_existing))
 

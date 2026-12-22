@@ -16,6 +16,7 @@ from monte.market_data.backfill import (
     build_backfill_plan,
     execute_backfill_plan,
     main,
+    promote_closed_segments,
 )
 
 
@@ -385,6 +386,33 @@ class MarketDataBackfillTests(unittest.TestCase):
                         )
                         with self.assertRaisesRegex(ValueError, "expects DATABENTO_DATASET"):
                             build_backfill_plan(request)
+
+    def test_a_failed_promotion_leaves_no_partial_segment(self) -> None:
+        def copy_then_fail(source: Path, target: Path) -> None:
+            Path(target).write_bytes(Path(source).read_bytes()[:3])
+            raise OSError("No space left on device")
+
+        with TemporaryDirectory() as tmp:
+            staging, archive = Path(tmp) / "staging", Path(tmp) / "archive"
+            segment = "db/equsm/events/SPY/2026/09/18/100_200.avro"
+            (staging / segment).parent.mkdir(parents=True)
+            (staging / segment).write_bytes(b"closed")
+
+            def promote() -> None:
+                promote_closed_segments(
+                    staging_market_data_root=staging,
+                    target_market_data_root=archive,
+                    exchange_subdir="db",
+                )
+
+            with patch("monte.market_data.backfill.shutil.copy2", copy_then_fail):
+                with self.assertRaisesRegex(OSError, "No space left"):
+                    promote()
+            self.assertEqual(list(archive.rglob("*.avro")), [])
+
+            promote()
+            self.assertEqual((archive / segment).read_bytes(), b"closed")
+            self.assertEqual(len([path for path in archive.rglob("*") if path.is_file()]), 1)
 
     def test_execute_promotes_closed_segments_from_staging(self) -> None:
         with TemporaryDirectory() as tmp:
