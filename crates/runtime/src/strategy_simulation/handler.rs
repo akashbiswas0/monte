@@ -433,6 +433,7 @@ pub(crate) struct SimulationStrategyCase {
     /// Signal changes at another case's deadline. Alone, this case would see
     /// them in its next cycle.
     pending_notifications: Vec<SignalNotification>,
+    skip_peer_deadline: bool,
 }
 
 impl SimulationStrategyCase {
@@ -451,6 +452,7 @@ impl SimulationStrategyCase {
             last_pnl_marks: None,
             state_records: Vec::new(),
             pending_notifications: Vec::new(),
+            skip_peer_deadline: false,
         }
     }
 
@@ -731,6 +733,9 @@ impl MultiSimulationReplayHandler {
         // enter this poll. The usual empty batch needs no allocation.
         let mut events_by_case = Vec::new();
         for (index, case) in self.cases.iter_mut().enumerate() {
+            if case.skip_peer_deadline {
+                continue;
+            }
             let venue = &mut case.runner.venue;
             if !venue.has_pollable_events(until) {
                 continue;
@@ -808,6 +813,9 @@ impl MultiSimulationReplayHandler {
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
         for case in &mut self.cases {
+            if case.skip_peer_deadline {
+                continue;
+            }
             case.runner.venue.advance_to(timestamp);
         }
         #[cfg(feature = "profiling")]
@@ -1189,6 +1197,17 @@ impl MultiSimulationReplayHandler {
 }
 
 impl LookaheadReplayHandler for MultiSimulationReplayHandler {
+    fn set_case_deadline(&mut self, deadline: Option<Timestamp>) {
+        // Decide once for both polls. A peer waking up must not retry this
+        // case's zero-latency responses deferred at an earlier timestamp.
+        for case in &mut self.cases {
+            case.skip_peer_deadline = deadline.is_some_and(|timestamp| {
+                !deadline_due(case.runner.engine.next_deadline_ns(), timestamp)
+                    && !deadline_due(next_venue_work_ns(&case.runner, self.last_wakeup_ns), timestamp)
+            });
+        }
+    }
+
     fn next_deadline_ns(&self) -> Option<Timestamp> {
         self.next_wakeup_ns()
     }
@@ -1221,6 +1240,9 @@ impl LookaheadReplayHandler for MultiSimulationReplayHandler {
         #[cfg(feature = "profiling")]
         let advance_start = profile_start(self.profile.enabled());
         for case in &mut self.cases {
+            if case.skip_peer_deadline {
+                continue;
+            }
             case.runner.venue.advance_timeline_to(timeline, timestamp);
         }
         #[cfg(feature = "profiling")]
@@ -1272,9 +1294,12 @@ impl EventLoopHandler for MultiSimulationReplayHandler {
     }
 
     fn on_deadline(&mut self, timestamp: Timestamp) -> Result<()> {
+        self.set_case_deadline(Some(timestamp));
         self.run_venues_until("before deadline", timestamp)?;
         self.run_deadline_cycles(timestamp)?;
-        self.run_venues_until("after deadline", timestamp)
+        self.run_venues_until("after deadline", timestamp)?;
+        self.set_case_deadline(None);
+        Ok(())
     }
 
     fn on_clock_tick(&mut self, tick: ClockTick) -> Result<()> {

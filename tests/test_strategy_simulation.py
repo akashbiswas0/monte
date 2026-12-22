@@ -2414,6 +2414,58 @@ class StrategySimulationTests(unittest.TestCase):
             for summary in json.loads(result.stdout)["strategies"].values():
                 self.assertEqual(summary["instr_stats"][instrument]["ending_mark_price"], 80000)
 
+    def test_private_fills_are_independent_of_batch_peer_deadlines(self) -> None:
+        """Different quote widths give the two cases different order deadlines."""
+        if not shutil.which("cargo"):
+            self.skipTest("cargo is required to run the Rust simulation backend")
+        fixture = self.FIXTURES / "simulations/bybit_btcusdtp_venue_time_2026-10-26_023020_023120"
+
+        def run(root: Path, config: dict[str, Any], **settings: Any) -> None:
+            path = root / "simulation.json"
+            path.write_text(json.dumps({**config, **settings}))
+            result = run_strategy_simulation_binary(path, self.REPO_ROOT)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        for clock, latency, peer_edge in [("venue", 2, 0.35), ("receive", 10, 0.05)]:
+            with self.subTest(clock=clock), TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                config = json.loads((fixture / "simulation.json").read_text())
+                config["market_data_root"] = str(self.FIXTURES / "market_data")
+                simulator = config["simulator"]
+                simulator.update(
+                    clock=clock,
+                    submit_latency_to_md_ms=latency,
+                    cancel_latency_to_md_ms=latency,
+                )
+                if clock == "venue":
+                    simulator["response_latency_ms"] = 1
+                else:
+                    simulator.pop("response_latency_ms")
+                    simulator["fill_delta_vs_md_ms"] = -latency
+                    config["end_ns"] -= latency * 1_000_000  # Leave data for lookahead.
+
+                strategy = fixture / config.pop("strategy_path")
+                peer = json.loads(strategy.read_text())
+                peer["actors"][0]["baseline_edge_bps"] = peer_edge
+                peer_path = root / "peer.json"
+                peer_path.write_text(json.dumps(peer))
+                outputs = config.pop("output")
+
+                cases = []
+                for name, path in [("original", strategy), ("peer", peer_path)]:
+                    output = {key: str(root / name / key) for key in outputs}
+                    run(root, config, strategy_path=str(path), output=output)
+                    cases.append({
+                        "name": name,
+                        "strategy_path": str(path),
+                        "output": {key: str(root / "batch" / name / key) for key in outputs},
+                    })
+                run(root, config, strategy_cases=cases)
+                for case in cases:
+                    for key, actual in case["output"].items():
+                        expected = root / case["name"] / key
+                        self.assertEqual(Path(actual).read_bytes(), expected.read_bytes(), str(expected))
+
     def test_batch_venue_deadlines_match_single_case_replay(self) -> None:
         """Delayed acknowledgements and fill-triggered requotes keep their exact timing."""
         self.assert_batch_matches_fixture("bybit_btcusdtp_venue_time_2026-10-26_023020_023120")

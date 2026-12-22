@@ -70,6 +70,11 @@ timestamps of historical market-data packets and scheduled `TimeClock` ticks.
   Strategy answers an order event on the book it had then rather than on the
   next packet's. Replay wakes at most once per timestamp: requests with zero
   latency that keep answering each other wait for the next packet.
+- Replay also wakes when a private update reaches the simulator. On venue
+  time this is the venue timestamp. With negative `fill_delta_vs_md_ms` it
+  is the receive timestamp minus the lookahead. A fill can then trigger a
+  requote before the next trade, even when both public packets arrive later.
+  A deadline belonging to another batch case alone does not run this case.
 - The simulator sees each market-data packet before the Strategy does, so a
   fill caused by the packet, if visible at or before the packet timestamp, is
   polled before the Strategy processes that packet's Signal updates.
