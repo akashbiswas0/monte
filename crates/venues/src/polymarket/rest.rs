@@ -6,6 +6,7 @@ use super::signing::{
 };
 use super::units::{TickRounding, parse_raw_atoms};
 use super::{MarketDefinition, MarketId, fetch_definitions};
+use crate::market_rest::get_json;
 use monte_execution::RejectReason;
 use reqwest::{Client, Method, StatusCode};
 use serde::{Deserialize, Deserializer};
@@ -33,6 +34,33 @@ pub struct PolymarketMarketInfo {
     pub definition: MarketDefinition,
     pub rounding: TickRounding,
     pub min_order_size: f64,
+    pub taker_fee: TakerFeeCurve,
+}
+
+/// What a market charges its takers: `fd` in `GET /clob-markets/{condition_id}`,
+/// missing when it charges nothing. Trades also carry a `fee_rate_bps`, but
+/// that is deprecated and not the fee charged.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+pub struct TakerFeeCurve {
+    #[serde(rename = "r")]
+    pub rate: f64,
+    #[serde(rename = "e")]
+    pub exponent: f64,
+}
+
+impl TakerFeeCurve {
+    /// The fee on one fill in USDC, to the venue's five decimals. A buy pays
+    /// it on top, so it receives every share it bought.
+    pub fn fee_quote(&self, price: f64, quantity: f64) -> f64 {
+        let curve = (price * (1.0 - price)).max(0.0).powf(self.exponent);
+        (quantity * self.rate * curve * 1e5).round() / 1e5
+    }
+}
+
+#[derive(Deserialize)]
+struct ClobMarketFees {
+    #[serde(default)]
+    fd: Option<TakerFeeCurve>,
 }
 
 /// Response from `POST /order`.
@@ -107,8 +135,6 @@ pub struct MakerOrderRecord {
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub price: String,
     #[serde(default)]
-    pub fee_rate_bps: Option<String>,
-    #[serde(default)]
     pub side: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
@@ -130,8 +156,6 @@ pub struct TradeRecord {
     pub size: String,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub price: String,
-    #[serde(default)]
-    pub fee_rate_bps: Option<String>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub status: String,
     #[serde(default)]
@@ -223,7 +247,8 @@ impl PolymarketRestClient {
     }
 
     /// Resolve and validate the configured instrument and tick size against
-    /// Polymarket's live `/book` and `/markets/{condition_id}` endpoints.
+    /// Polymarket's live `/book` and `/markets/{condition_id}` endpoints, and
+    /// read the market's taker fee from `/clob-markets/{condition_id}`.
     pub async fn fetch_market_info(
         &self,
         token_id: &str,
@@ -261,10 +286,13 @@ impl PolymarketRestClient {
                 definition.instrument, definition.min_order_size
             )
         })?;
+        let fees_url = format!("{}/clob-markets/{}", self.base_url, definition.condition_id);
+        let fees: ClobMarketFees = get_json(&self.http, "Polymarket", &fees_url).await?;
         Ok(PolymarketMarketInfo {
             definition,
             rounding,
             min_order_size,
+            taker_fee: fees.fd.unwrap_or_default(),
         })
     }
 

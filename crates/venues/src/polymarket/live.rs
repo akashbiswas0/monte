@@ -254,7 +254,8 @@ pub(crate) fn connect_polymarket_live_venue_with_limits(
                 config.token_id.clone(),
                 info.definition.condition_id.clone(),
             )
-            .with_owner(config.credentials.api_key.clone());
+            .with_owner(config.credentials.api_key.clone())
+            .with_taker_fee(info.taker_fee);
             tracker.seed_existing_trades(&existing_trades);
 
             let mut worker = PolymarketWorker {

@@ -296,6 +296,10 @@ fn route_http(
             })
             .to_string(),
         ),
+        ("GET", p) if p.starts_with("/clob-markets/") => (
+            200,
+            json!({ "c": TEST_CONDITION_ID, "fd": { "r": 0.05, "e": 1, "to": true } }).to_string(),
+        ),
         ("GET", "/balance-allowance") => {
             let bal = if query.contains("COLLATERAL") {
                 st.collateral_balance_atoms
