@@ -26,8 +26,8 @@ level shifts, while `decay_bps` emphasizes levels near the touch and
 | `unit` | `str` | `"notional"` | `"notional"`, `"base"`, or `"normalized"` |
 | `component` | `str` | `"net"` | `"net"`, `"add"`, `"cancel"`, `"queue_add"`, `"queue_cancel"`, `"reprice_add"`, or `"reprice_cancel"` |
 | `passive_only` | `bool` | `true` | When `true`, subtracts same-packet trade quantities from near-touch book decreases |
-| `decay_bps` | `float \| None` | `None` | Optional `> 0`; exponential distance decay `exp(-dist_bps / decay_bps)` from the inside level (band mode) |
-| `levels` | `int \| None` | `None` | Optional `>= 1`; restricts tracking to the top `levels` price levels on each side instead of `band_bps` |
+| `decay_bps` | `float \| None` | `None` | Optional `> 0`; exponential distance decay `exp(-dist_bps / decay_bps)` from the previous midpoint (band mode) |
+| `levels` | `int \| None` | `None` | Optional `>= 1`; restricts tracking to the top `levels` price levels on each side instead of `band_bps`, weighting the n-th best level by `1 / n` |
 | `power` | `float` | `1.0` | `>= 0`; exponent applied to the magnitude of each transition (`0` counts events, `0.5` is square-root dampening, `1.0` is linear) |
 
 ## Requesting Multiple Outputs
