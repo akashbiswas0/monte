@@ -282,6 +282,18 @@ class SignalViewerSimTests(unittest.TestCase):
                 self.SIM_RUN, colo="tok", market_data_root="/custom/fal"
             )
 
+    def test_relative_root_uses_callers_directory_for_replay_and_cache(self) -> None:
+        def request_in(directory: Path):
+            with mock.patch("os.getcwd", return_value=str(directory)):
+                return build_simulation_viewer_request(
+                    self.SIM_RUN, colo="tok", market_data_root="recordings/tok"
+                )
+
+        first = request_in(Path("/first"))
+        second = request_in(Path("/second"))
+        self.assertEqual(first.market_data_root, Path("/first/recordings/tok"))
+        self.assertNotEqual(simulation_trace_cache_path(first), simulation_trace_cache_path(second))
+
     def test_switching_colos_does_not_serve_cached_trace(self) -> None:
         viewer = "monte.signal_sampling.signal_viewer_sim"
         with TemporaryDirectory() as root:

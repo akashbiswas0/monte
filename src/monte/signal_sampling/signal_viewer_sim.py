@@ -221,7 +221,8 @@ def build_simulation_viewer_request(
         repo_root=repo,
         prefer_base=False,
     )
-    explicit_root = Path(market_data_root) if market_data_root is not None else None
+    # Prefetch runs from the caller's directory, replay from the repository.
+    explicit_root = Path(market_data_root).absolute() if market_data_root is not None else None
     if colo is None:
         resolved_market_data_root = explicit_root or saved_root
     else:
@@ -806,7 +807,10 @@ def _arg_parser() -> argparse.ArgumentParser:
         help="the colo whose recordings to fetch; required with --source-from-cloud",
     )
     parser.add_argument("--remote")
-    parser.add_argument("--catalog-root")
+    parser.add_argument(
+        "--catalog-root",
+        help="manifest cache directory (appends /<colo> unless already present)",
+    )
     parser.add_argument("--refresh-manifest", action="store_true")
     parser.add_argument(
         "--print-config",

@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from pathlib import Path
 
-from monte.market_data.colo import sibling_catalog_root
+from monte.market_data.colo import colo_root, sibling_catalog_root
 from monte.signal_sampling.cloud_prefetch import (
     Runner,
     object_store_from_env,
@@ -40,6 +40,9 @@ def _prefetch_viewer_market_data(
         or env.get("MARKET_DATA_CATALOG_ROOT")
         or sibling_catalog_root(market_data_root, colo)
     )
+    # Manifest paths within a catalog identify the partition but omit the colo.
+    if catalog_root.name != colo:
+        catalog_root = colo_root(catalog_root, colo)
     store, fetch_env, _ = object_store_from_env(
         env=env,
         colo=colo,
