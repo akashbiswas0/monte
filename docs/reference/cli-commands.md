@@ -198,7 +198,8 @@ Useful flags:
 
 - `--refresh-cache`: rebuild the trace after changing market data, strategy
   JSON, or viewer options.
-- `--source-from-cloud`: fetch required partitions before building the trace.
+- `--source-from-cloud --colo fal`: fetch the required partitions of that colo's
+  recordings before building the trace.
 - `--actions-csv`, `--fills-csv`: override simulation CSV paths.
 - `--print-config`: show inferred inputs without starting the server.
 

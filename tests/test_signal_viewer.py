@@ -11,6 +11,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 from urllib.request import urlopen
 
 from monte.signal_sampling import build_signal_viewer
@@ -30,7 +31,7 @@ from monte.signal_sampling.signal_viewer_sim import (
     build_simulation_viewer_request,
     serve_simulation_viewer,
 )
-from monte.signals import Constant, Expression, PriceForSize
+from monte.signals import Constant, Expression, Midpoint, PriceForSize
 
 
 class SignalViewerTests(unittest.TestCase):
@@ -1916,6 +1917,31 @@ class SignalViewerTests(unittest.TestCase):
                 )
             finally:
                 server.shutdown()
+
+    def test_cloud_fetch_covers_the_displayed_books_and_the_warmup(self) -> None:
+        start = 1_782_694_800_000_000_000
+        viewer = "monte.signal_sampling.signal_viewer"
+        with (
+            mock.patch(f"{viewer}._prefetch.prefetch_market_data") as fetch,
+            mock.patch(f"{viewer}._builder.build_viewer_trace", side_effect=RuntimeError("stop")),
+            self.assertRaisesRegex(RuntimeError, "stop"),
+        ):
+            build_signal_viewer(
+                ["KURU2.MONUSDC", "COINBASE.MONUSD"],
+                [Midpoint("COINBASE.MONUSD")],
+                start,
+                start + 60_000_000_000,
+                market_data_root="/data/market_data/tok",
+                source_from_cloud=True,
+                colo="tok",
+                remote="hetzner:team-bucket",
+                open_browser=False,
+                block=False,
+            )
+        fetched = fetch.call_args.kwargs
+        self.assertCountEqual(fetched["instruments"], ["KURU2.MONUSDC", "COINBASE.MONUSD"])
+        self.assertEqual(fetched["start"], start - 10_000_000_000)
+        self.assertEqual(fetched["segment_window_start"], start - 10_000_000_000)
 
     def test_signal_viewer_validates_host_origin_and_sets_security_headers(
         self,

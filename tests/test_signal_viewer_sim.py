@@ -247,6 +247,15 @@ class SignalViewerSimTests(unittest.TestCase):
             self.assertEqual(request.fills_csv, run / "fills.csv")
             self.assertTrue(simulation_fill_rows(request))
 
+    def test_cloud_fetch_reads_the_colo_it_is_given(self) -> None:
+        sim_viewer = "monte.signal_sampling.signal_viewer_sim"
+        with (
+            mock.patch(f"{sim_viewer}.build_signal_viewer") as build,
+            mock.patch(f"{sim_viewer}._block_until_interrupted"),
+        ):
+            main([str(self.SIM_RUN), "--no-cache", "--source-from-cloud", "--colo", "tok"])
+        self.assertEqual(build.call_args.kwargs["colo"], "tok")
+
     def test_focus_window_accepts_iso_timestamp(self) -> None:
         request = build_simulation_viewer_request(
             self.SIM_RUN,

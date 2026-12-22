@@ -329,6 +329,7 @@ def serve_simulation_viewer(
     refresh_cache: bool = False,
     cache_root: str | Path = DEFAULT_CACHE_ROOT,
     source_from_cloud: bool = False,
+    colo: str | None = None,
     remote: str | None = None,
     catalog_root: str | Path | None = None,
     refresh_manifest: bool = False,
@@ -367,6 +368,7 @@ def serve_simulation_viewer(
             fills_csv=request.fills_csv,
             strategy_source=request.strategy_path,
             source_from_cloud=source_from_cloud,
+            colo=colo,
             remote=remote,
             catalog_root=catalog_root,
             refresh_manifest=refresh_manifest,
@@ -650,6 +652,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         refresh_cache=args.refresh_cache,
         cache_root=args.cache_root,
         source_from_cloud=args.source_from_cloud,
+        colo=args.colo,
         remote=args.remote,
         catalog_root=args.catalog_root,
         refresh_manifest=args.refresh_manifest,
@@ -769,6 +772,10 @@ def _arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-cache", action="store_true")
     parser.add_argument("--refresh-cache", action="store_true")
     parser.add_argument("--source-from-cloud", action="store_true")
+    parser.add_argument(
+        "--colo",
+        help="the colo whose recordings to fetch; required with --source-from-cloud",
+    )
     parser.add_argument("--remote")
     parser.add_argument("--catalog-root")
     parser.add_argument("--refresh-manifest", action="store_true")

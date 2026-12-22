@@ -1,20 +1,19 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from monte.market_data.colo import sibling_catalog_root
 from monte.signal_sampling.cloud_prefetch import (
     Runner,
-    instruments_from_spec,
     object_store_from_env,
     prefetch_market_data,
     runner_with_env,
 )
 
-from ._types import JsonObject
 
 def _prefetch_viewer_market_data(
-    spec: JsonObject,
+    instruments: Sequence[str],
     *,
     start: int | str,
     end: int | str,
@@ -49,7 +48,7 @@ def _prefetch_viewer_market_data(
         temp_root=temp_root,
     )
     prefetch_market_data(
-        instruments=instruments_from_spec(spec),
+        instruments=list(dict.fromkeys(instruments)),
         start=start,
         end=end,
         market_data_root=market_data_root,
