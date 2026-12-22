@@ -34,7 +34,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | --- | --- |
 | **Submission** | `POST /trade-api/v2/portfolio/events/orders` (event) or `POST /trade-api/v2/margin/orders` (perp) with `ticker`, `side` (`"bid"` / `"ask"`), fixed-point `price` and `count`, `time_in_force`, `post_only`, `self_trade_prevention_type`, `cancel_order_on_pause`, optional `subaccount`, and unique `client_order_id` |
 | **Post-only** | `post_only: true` with `good_till_canceled`; crossing on entry returns a post-only rejection (`PostOnlyWouldCross`) |
-| **GTC / IOC** | `good_till_canceled` or `immediate_or_cancel`; non-`Limit` order types are rejected locally (`InvalidOrder`) |
+| **GTC / IOC** | `good_till_canceled` or `immediate_or_cancel` |
 | **Cancellation** | `DELETE /trade-api/v2/portfolio/events/orders/{order_id}` (event) or `DELETE /trade-api/v2/margin/orders/{order_id}` (perp) |
 | **Modify (Amend)** | `POST .../orders/{order_id}/amend` with new `price`, total `count` (including already-filled quantity), `client_order_id`, and `updated_client_order_id`. Updates the tracked venue `order_id` on acceptance; rejected amends leave the parent resting |
 | **Local checks** | Validates `Limit` order type and `post_only` requires `GTC` (`InvalidOrder`), tapered `price_ranges` (events) or uniform `tick_size` (perps) (`InvalidPrice`), and whole vs fractional `count` and `min_order_size` (`InvalidSize`) before REST send |
