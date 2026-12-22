@@ -297,6 +297,11 @@ impl Actor for Quoter {
             {
                 self.on_signal_update(ctx)
             }
+            ActorOrderEventKind::CancelRejected { .. }
+                if self.price_change_mode == QuoterPriceChangeMode::SubmitThenCancel =>
+            {
+                self.retry_refused_cancel(ctx, event)
+            }
             _ => Vec::new(),
         }
     }
@@ -587,6 +592,28 @@ impl Quoter {
                 internal_order_id: order.internal_order_id.clone(),
             })
             .collect()
+    }
+
+    /// In `SubmitThenCancel`, a refused cancel leaves the old order resting
+    /// beside its replacement, so it is cancelled again. With no replacement
+    /// at rest, or the side no longer allowed, the side is evaluated as usual.
+    fn retry_refused_cancel(
+        &self,
+        ctx: &ActorContext,
+        event: &ActorOrderEvent,
+    ) -> Vec<OrderIntent> {
+        let replaced = side_orders(ctx, event.side)
+            .filter(|order| replacement_is_live(order.status))
+            .last()
+            .is_some_and(|newest| newest.internal_order_id != event.internal_order_id);
+        if !replaced || !self.side_allowed(ctx, event.side) {
+            return self.on_signal_update(ctx);
+        }
+        let mut intents = Vec::new();
+        let refused = side_orders(ctx, event.side)
+            .filter(|order| order.internal_order_id == event.internal_order_id);
+        self.cancel_orders(ctx, refused, &mut intents);
+        intents
     }
 
     fn submit_limit_side(

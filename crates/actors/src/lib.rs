@@ -1582,19 +1582,7 @@ mod tests {
     fn cancel_and_submit_retries_only_the_refused_cancel() {
         let quoter = sample_quoter();
         let old = resting_order(Side::Buy, 99.5, 1000.0);
-        let refused = ActorOrderEvent {
-            timestamp: 2,
-            internal_order_id: old.internal_order_id.clone(),
-            actor_id: "Quoter:q1".into(),
-            instrument: "KURU1.MONUSDC".into(),
-            side: Side::Buy,
-            status: ActorOrderStatus::Resting,
-            remaining_quantity: old.remaining_quantity,
-            filled_quantity: 0.0,
-            event: ActorOrderEventKind::CancelRejected {
-                reason: "transient".into(),
-            },
-        };
+        let refused = refused_cancel(&old);
 
         // The refusal can arrive before or after the replacement's ack.
         for (status, price, can_cancel_pending_submit) in [
@@ -1615,6 +1603,56 @@ mod tests {
                     vec![cancel_order(&old)]
                 );
             }
+        }
+    }
+
+    /// A refused cancel leaves the old order resting beside its replacement.
+    /// The Quoter cancels it again and does not add a third order.
+    #[test]
+    fn submit_then_cancel_retries_only_the_refused_cancel() {
+        let quoter = Quoter::with_price_change_mode(
+            sample_actor_params("Quoter:q1"),
+            0.5,
+            QuoterPriceChangeMode::SubmitThenCancel,
+        );
+        let old = resting_order(Side::Buy, 99.5, 1000.0);
+        let refused = refused_cancel(&old);
+        // The desired bid is 99.98: a replacement at it, and one held a tick away.
+        for price in [99.98, 99.985] {
+            let orders = vec![old.clone(), resting_order(Side::Buy, price, 1000.0)];
+            let context = ctx(0.0, StrategyMode::Normal, true, orders);
+            assert_eq!(
+                quoter.on_order_event(&context, &refused),
+                vec![cancel_order(&old)],
+                "replacement at {price}"
+            );
+        }
+
+        // With the replacement gone, the side is quoted as usual.
+        let context = ctx(0.0, StrategyMode::Normal, true, vec![old]);
+        let intents = quoter.on_order_event(&context, &refused);
+        assert!(!intents.is_empty());
+        assert_eq!(intents, quoter.on_signal_update(&context));
+    }
+
+    /// A ladder does the same for a stale level whose cancel was refused.
+    #[test]
+    fn quoter_levels_retry_a_refused_cancel() {
+        for mode in [
+            QuoterPriceChangeMode::CancelAndSubmit,
+            QuoterPriceChangeMode::SubmitThenCancel,
+        ] {
+            let quoter =
+                Quoter::with_price_change_mode(sample_actor_params("Quoter:q1"), 0.5, mode)
+                    .with_levels(3, Some(0.05));
+            let buys = level_orders(Side::Buy, &[1999.0, 1998.0, 1997.0, 1996.0]);
+            let context = ctx(0.0, StrategyMode::Normal, true, buys.clone());
+            let intents = quoter.on_order_event(&context, &refused_cancel(&buys[3]));
+            assert_eq!(
+                side_intents(&intents, Side::Buy, &buys),
+                vec![cancel_order(&buys[3])],
+                "{mode:?}"
+            );
         }
     }
 
@@ -2984,6 +3022,23 @@ mod tests {
             status: ActorOrderStatus::Resting,
             parent_internal_order_id: None,
             modify_group: None,
+        }
+    }
+
+    /// The venue refused to cancel `order`, so it still rests.
+    fn refused_cancel(order: &RestingOrder) -> ActorOrderEvent {
+        ActorOrderEvent {
+            timestamp: 2,
+            internal_order_id: order.internal_order_id.clone(),
+            actor_id: "Quoter:q1".into(),
+            instrument: "KURU1.MONUSDC".into(),
+            side: order.side,
+            status: ActorOrderStatus::Resting,
+            remaining_quantity: order.remaining_quantity,
+            filled_quantity: 0.0,
+            event: ActorOrderEventKind::CancelRejected {
+                reason: "transient".into(),
+            },
         }
     }
 
