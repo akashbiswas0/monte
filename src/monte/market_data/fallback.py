@@ -161,6 +161,7 @@ def missing_tardis_backfill_message(
     start_ns: int,
     end_ns: int,
     market_data_root: str | Path,
+    catalog_root: str | Path,
 ) -> str:
     """Return an actionable archive-only message explaining how to backfill `trds`."""
     start_iso = format_utc_iso(start_ns)
@@ -174,7 +175,8 @@ def missing_tardis_backfill_message(
         f"    --exchange tardis \\\n"
         f"    --start {start_iso} \\\n"
         f"    --end {end_iso} \\\n"
-        f"    --market-data-root {market_data_root}"
+        f"    --market-data-root {market_data_root} \\\n"
+        f"    --catalog-root {catalog_root}"
     )
 
 
@@ -337,6 +339,7 @@ def prefetch_tardis_gaps(
                             rem_start,
                             rem_end,
                             fallback_market_data_root,
+                            fallback_catalog_root,
                         )
                     )
     return plans, missing_messages

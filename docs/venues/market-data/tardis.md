@@ -142,8 +142,11 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py run \
   --start 2026-12-01T10:00:00Z \
   --end 2026-12-01T10:30:00Z \
   --market-data-root /data/market_data/trds \
+  --catalog-root /data/monte-catalog/trds \
   --segment-seconds 900
 ```
+
+Prefetch finds the archive through its catalog, so pass `--catalog-root` too.
 
 Check your Tardis plan for historical coverage and the Coinbase market data
 license for restrictions on redistribution and AI/ML training.

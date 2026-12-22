@@ -200,6 +200,7 @@ PYTHONPATH=src python3 scripts/market_data/backfill.py run \
   --start 2026-12-01T00:00:00Z \
   --end 2026-12-01T01:00:00Z \
   --market-data-root /data/market_data/trds \
+  --catalog-root /data/monte-catalog/trds \
   --segment-seconds 900
 ```
 

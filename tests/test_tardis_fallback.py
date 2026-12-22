@@ -112,12 +112,14 @@ class TardisFallbackTests(unittest.TestCase):
             day_start,
             day_start + 900_000_000_000,
             "/data/market_data/trds",
+            "/data/monte-catalog/trds",
         )
         self.assertIn("scripts/market_data/backfill.py run", msg)
         self.assertIn("--exchange tardis", msg)
         self.assertIn("2026-12-01T00:00:00Z", msg)
         self.assertIn("2026-12-01T00:15:00Z", msg)
-        self.assertIn("/data/market_data/trds", msg)
+        self.assertIn("--market-data-root /data/market_data/trds", msg)
+        self.assertIn("--catalog-root /data/monte-catalog/trds", msg)
 
     def test_historical_research_config_from_dict_with_trds_fallback(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -183,6 +185,7 @@ class TardisFallbackTests(unittest.TestCase):
             msg = str(ctx.exception)
             self.assertIn("scripts/market_data/backfill.py run", msg)
             self.assertIn("--exchange tardis", msg)
+            self.assertIn(f"--catalog-root {tmp}/cat/trds", msg)
 
     def test_remote_research_client_forwards_fallback_and_provenance(self) -> None:
         from monte.signal_sampling.historical_research import (
