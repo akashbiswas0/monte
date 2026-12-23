@@ -1631,8 +1631,7 @@ mod tests {
         // With the replacement gone, the side is quoted as usual.
         let context = ctx(0.0, StrategyMode::Normal, true, vec![old]);
         let intents = quoter.on_order_event(&context, &refused);
-        assert!(!intents.is_empty());
-        assert_eq!(intents, quoter.on_signal_update(&context));
+        assert_eq!(intents, vec![submit_limit(Side::Buy, 99.98)]);
     }
 
     #[test]
@@ -1677,6 +1676,66 @@ mod tests {
                 vec![cancel_order(&old)]
             );
         }
+
+        // An ask refusal with no replacement must not override the bid ack.
+        let ask = resting_order(Side::Sell, 100.02, 1000.0);
+        let ask_refused = refused_cancel(&ask);
+        context.resting_orders.to_mut().push(ask);
+        for events in [[&ask_refused, &bid_accepted], [&bid_accepted, &ask_refused]] {
+            assert_eq!(
+                quoter.on_order_events(&context, &events),
+                vec![cancel_order(&old)]
+            );
+        }
+    }
+
+    #[test]
+    fn submit_then_cancel_retries_the_newer_order_after_a_reversal() {
+        let quoter = Quoter::with_price_change_mode(
+            sample_actor_params("Quoter:q1"),
+            0.5,
+            QuoterPriceChangeMode::SubmitThenCancel,
+        );
+        let old = resting_order(Side::Buy, 99.98, 1000.0);
+        let new = resting_order(Side::Buy, 99.985, 1000.0);
+        let mut context = ctx(
+            0.0,
+            StrategyMode::Normal,
+            true,
+            vec![old.clone(), new.clone()],
+        );
+        context.tick_size = 0.005;
+        assert_eq!(
+            quoter.on_order_event(&context, &refused_cancel(&old)),
+            vec![cancel_order(&new)]
+        );
+        // The original is now within the maintain band but no longer at
+        // the desired price. A second refusal must still remove the extra bid.
+        context.fair_value.value = SignalValue::Number(99.999);
+        assert_eq!(
+            quoter.on_order_event(&context, &refused_cancel(&new)),
+            vec![cancel_order(&new)]
+        );
+    }
+
+    #[test]
+    fn ladder_retries_surplus_level_while_the_next_submit_is_pending() {
+        let quoter = Quoter::with_price_change_mode(
+            sample_actor_params("Quoter:q1"),
+            0.5,
+            QuoterPriceChangeMode::SubmitThenCancel,
+        )
+        .with_levels(3, Some(0.05));
+        // The original three bids, one accepted replacement, then another
+        // pending submit. Only the outermost bid has a resting replacement.
+        let mut buys = level_orders(Side::Buy, &[1997.0, 1996.0, 1995.0, 1998.0, 1999.0]);
+        buys[4].status = ActorOrderStatus::PendingSubmit;
+        let context = ctx(0.0, StrategyMode::Normal, true, buys.clone());
+        let intents = quoter.on_order_event(&context, &refused_cancel(&buys[2]));
+        assert_eq!(
+            intents_on_side(&intents, Side::Buy, &buys),
+            vec![cancel_order(&buys[2])]
+        );
     }
 
     /// A ladder does the same for a stale level whose cancel was refused.

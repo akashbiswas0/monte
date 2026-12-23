@@ -4505,6 +4505,79 @@ fn submit_reject_policy_rewrites_blocked_modify_to_cancel() {
 }
 
 #[test]
+fn submit_then_cancel_keeps_replacements_during_cancel_recovery() {
+    let instrument = "AFPERPS.BTCUSDCP";
+    let mut runner = runner_with_quotes_on(
+        instrument,
+        RuntimeBuildOptions::new(0.005)
+            .with_strategy_id("Strategy:runner")
+            .with_cancel_identifier(cancel_identifier_for_instrument(&instrument.into())),
+        r#""price_change_mode": "submit_then_cancel", "post_only": true, "prop_improve": 0.1,"#,
+    );
+    let accept = |requests: &[OrderRequest], timestamp| {
+        requests
+            .iter()
+            .map(|request| {
+                let OrderRequest::Submit(order) = request else {
+                    panic!("expected a submit");
+                };
+                OrderEvent::Accepted {
+                    timestamp,
+                    internal_order_id: order.internal_order_id.clone(),
+                    venue_order_id: VenueOrderId::from(format!(
+                        "venue-{}",
+                        order.internal_order_id
+                    )),
+                    transaction_hash: None,
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    let initial = accept(runner.venue.requests(), 6);
+    runner.on_order_events(initial).unwrap();
+    let moved = runner
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(7, Side::Buy, 100.2, 0.0, 10_000.0),
+        )
+        .unwrap();
+    assert_eq!(moved.order_requests.len(), 2);
+    let cycles = runner
+        .on_order_events(accept(&moved.order_requests, 8))
+        .unwrap();
+    let cancels = &cycles.last().unwrap().order_requests;
+    assert_eq!(cancels.len(), 2);
+
+    // Fair value returns to the original quotes, but recovery has already
+    // committed to removing them. Only the original cancels should be retried.
+    runner
+        .on_book_update(
+            "REF.MONUSDC",
+            BookUpdate::new(9, Side::Buy, 100.2, 10_000.0, 0.0),
+        )
+        .unwrap();
+    let ids: BTreeSet<_> = cancels
+        .iter()
+        .map(|request| request.internal_order_id().clone())
+        .collect();
+    let rolled_back = ids
+        .iter()
+        .map(|id| OrderEvent::CancelRejected {
+            timestamp: 10,
+            internal_order_id: id.clone(),
+            reason: RejectReason::BatchRolledBack,
+            transaction_hash: None,
+        })
+        .collect();
+    let cycles = runner.on_order_events(rolled_back).unwrap();
+    let retries = &cycles.last().unwrap().order_requests;
+    assert_eq!(retries.len(), 2);
+    assert!(retries.iter().all(
+        |request| matches!(request, OrderRequest::Cancel(c) if ids.contains(&c.internal_order_id))
+    ));
+}
+
+#[test]
 fn submit_then_cancel_cancels_stale_order_during_side_block_and_requotes_on_deadline() {
     let config = StrategyConfig::from_json(
         r#"

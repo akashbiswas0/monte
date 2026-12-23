@@ -1845,6 +1845,17 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let start = profile_start(self.profile.enabled());
         self.strategy.sync_resting_orders(&self.order_manager);
+        // Recovery will retry these cancels before any new submit. An Actor
+        // must not keep a rolled-back order and cancel its replacement.
+        if !self.cancel_recovery.is_empty() {
+            for slot in self.strategy.actors_mut() {
+                for order in &mut slot.resting_orders {
+                    if self.cancel_recovery.contains(&order.internal_order_id) {
+                        order.status = monte_actors::ActorOrderStatus::PendingCancel;
+                    }
+                }
+            }
+        }
         self.resting_orders_dirty = false;
         #[cfg(feature = "profiling")]
         record_profile_counter(&mut self.profile.sync_resting_orders, start);

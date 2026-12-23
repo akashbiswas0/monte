@@ -607,49 +607,46 @@ impl Quoter {
             .collect()
     }
 
-    /// In `SubmitThenCancel`, a refused cancel leaves the old order resting
-    /// beside its replacement. Keep the original if it is the desired quote
-    /// again, otherwise retry its cancel.
+    /// Reconcile only the refused side. The other side may have its own
+    /// acknowledgment in this group deciding which order to keep.
     fn retry_refused_cancel(
         &self,
         ctx: &ActorContext,
         event: &ActorOrderEvent,
     ) -> Vec<OrderIntent> {
         let side = event.side;
-        let Some(newest) = side_orders(ctx, side)
-            .filter(|order| replacement_is_live(order.status))
-            .last()
+        let live = || side_orders(ctx, side).filter(|order| replacement_is_live(order.status));
+        let Some(refused) = live().find(|order| order.internal_order_id == event.internal_order_id)
         else {
-            return self.on_signal_update(ctx);
+            return Vec::new();
         };
-        if newest.internal_order_id == event.internal_order_id || !self.side_allowed(ctx, side) {
-            return self.on_signal_update(ctx);
-        }
-
-        // A fill or another event in the same group can also run on_signal_update.
-        // If fair value reversed, both handlers must keep the original quote.
         let edges = skewed_edges(&self.params, ctx.instrument_position, ctx.global_position);
         let edge = match side {
             Side::Buy => edges.buy_edge_bps,
             Side::Sell => edges.sell_edge_bps,
         };
         let mut intents = Vec::new();
-        if let Some(fair) = ctx.side_fair_value_number(side)
-            && let Some((price, quantity)) =
-                self.desired_limit(ctx, side, quote_price(side, fair, edge))
-            && !same_quote(newest, price, quantity)
-            && side_orders(ctx, side).any(|order| {
-                order.internal_order_id == event.internal_order_id
-                    && replacement_is_live(order.status)
-                    && same_quote(order, price, quantity)
-            })
+        // After a reversal the refused order can be the newer of the two.
+        // Either order can cover the side while the other is canceled.
+        let Some(fair) = ctx.side_fair_value_number(side).filter(|_| {
+            self.side_allowed(ctx, side)
+                && live().any(|order| order.internal_order_id != event.internal_order_id)
+        }) else {
+            self.quote_side(ctx, side, edge, &mut intents);
+            return intents;
+        };
+        // Agree with a simultaneous signal reevaluation if fair value
+        // returned to the refused order. Otherwise retry just its cancel.
+        if let Some((price, quantity)) =
+            self.desired_limit(ctx, side, quote_price(side, fair, edge))
+            && same_quote(refused, price, quantity)
         {
             self.cancel_stale_orders(ctx, side, price, quantity, &mut intents);
-            return intents;
+            if !intents.is_empty() {
+                return intents;
+            }
         }
-        let refused = side_orders(ctx, side)
-            .filter(|order| order.internal_order_id == event.internal_order_id);
-        self.cancel_orders(ctx, refused, &mut intents);
+        self.cancel_orders(ctx, std::iter::once(refused), &mut intents);
         intents
     }
 

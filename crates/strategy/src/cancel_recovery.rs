@@ -17,6 +17,10 @@ impl CancelRecovery {
         self.orders.is_empty()
     }
 
+    pub fn contains(&self, id: &InternalOrderId) -> bool {
+        self.orders.contains(id)
+    }
+
     pub fn record_event(&mut self, event: &OrderEvent, manager: &OrderManager) {
         if let OrderEvent::CancelRejected {
             internal_order_id,

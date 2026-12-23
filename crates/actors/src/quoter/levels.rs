@@ -79,8 +79,8 @@ impl Quoter {
         // cancel an order only once it is accepted, cannot be canceled yet. Submitting
         // again before it is accepted stacks a new ladder on every price
         // move; its acceptance resyncs the ladder instead.
-        // `SubmitThenCancel` does not cancel until replacements rest, so it
-        // waits for any pending submit.
+        // In `SubmitThenCancel`, wait for pending submits before sending
+        // more levels or counting them as replacements.
         let awaiting_submit = side_orders(ctx, side).any(|order| {
             order.status == ActorOrderStatus::PendingSubmit
                 && (!ctx.can_cancel_pending_submit
@@ -106,16 +106,34 @@ impl Quoter {
                     self.submit_levels(ctx, side, &missing, intents);
                 }
             }
-            QuoterPriceChangeMode::SubmitThenCancel if awaiting_submit => {}
             QuoterPriceChangeMode::SubmitThenCancel => {
                 let submitted = self.submit_levels(ctx, side, &missing, intents);
-                let kept_all_resting = live
-                    .iter()
-                    .zip(&kept)
-                    .filter(|(_, kept)| **kept)
-                    .all(|(order, _)| order.status == ActorOrderStatus::Resting);
-                if submitted == 0 && kept_all_resting {
+                if !awaiting_submit && submitted == 0 {
                     self.cancel_orders(ctx, stale, intents);
+                } else if live.len() > self.num_levels {
+                    // A refused cancel can leave more than a full ladder at
+                    // rest. The excess already has resting replacements, even
+                    // if the next submit is still pending or later fails.
+                    let resting = |order: &&RestingOrder| order.status == ActorOrderStatus::Resting;
+                    let count = live.iter().copied().filter(resting).count();
+                    if count > self.num_levels {
+                        // Drop the levels farthest from the target ladder
+                        // first, independent of the orders' creation order.
+                        let mut surplus: Vec<_> = stale.filter(resting).collect();
+                        if let (Some(inner), Some(outer)) = (levels.first(), levels.last()) {
+                            let center = inner.price.midpoint(outer.price);
+                            surplus.sort_by(|a, b| {
+                                (b.price - center)
+                                    .abs()
+                                    .total_cmp(&(a.price - center).abs())
+                            });
+                        }
+                        self.cancel_orders(
+                            ctx,
+                            surplus.into_iter().take(count - self.num_levels),
+                            intents,
+                        );
+                    }
                 }
             }
             // The strategy build refuses `Modify` with more than one level:
