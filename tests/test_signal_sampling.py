@@ -1277,6 +1277,21 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             self.assertEqual(count_path.read_text(), "2")
             self.assertIn("sampling env changed: MARKET_DATA_ROOT", miss_log.getvalue())
 
+            # These also choose which recorded data the binary reads.
+            count = 2
+            for key in (
+                "DATA_DIR",
+                "INSTRUMENT_METADATA_PATH",
+                "MARKET_DATA_COLO",
+                "MARKET_DATA_FALLBACK_ROOT",
+            ):
+                with self.subTest(key), contextlib.redirect_stderr(io.StringIO()):
+                    changed_env = {**changed_env, key: "other"}
+                    SignalSampling.run(spec, binary_path=command, env=changed_env)
+                    count += 1
+                    self.assertEqual(count_path.read_text(), str(count))
+            count_path.write_text("2")
+
             binary_path.write_text(f"{script}\n# changed\n")
             miss_log = io.StringIO()
             with contextlib.redirect_stderr(miss_log):
