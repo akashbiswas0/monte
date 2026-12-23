@@ -275,6 +275,39 @@ class HourlyMarketStatsTests(unittest.TestCase):
             self.assertIn("skipped BYBIT.BTCUSDT hour 0", stderr.getvalue())
             self.assertIn("Failed to read header", stderr.getvalue())
 
+    def test_main_keeps_the_prices_of_a_low_priced_market(self) -> None:
+        price = "0.000003271250"
+        prices = {"start_price": price, "min_trade_price": price, "max_trade_price": price}
+        with TemporaryDirectory() as tmp, mock.patch.dict(FAKE_ROW, prices):
+            root = Path(tmp)
+            output = root / "stats.csv"
+            rc = main(
+                [
+                    "--colo",
+                    "fal",
+                    "--date",
+                    "2026-06-21",
+                    "--instrument",
+                    "BYBIT.1000SATSUSDT",
+                    "--market-data-root",
+                    str(root / "market_data"),
+                    "--catalog-root",
+                    str(root / "catalog"),
+                    "--signal-sampling-binary",
+                    str(write_fake_signal_sampling(root)),
+                    "--format",
+                    "csv",
+                    "--output",
+                    str(output),
+                ]
+            )
+
+            self.assertEqual(rc, 0)
+            lines = output.read_text(encoding="utf-8").splitlines()
+            row = dict(zip(lines[0].split(","), lines[1].split(",")))
+            for name in prices:
+                self.assertEqual(float(row[name]), float(price))
+
     def test_main_reports_signal_sampling_stderr_when_it_aborts(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

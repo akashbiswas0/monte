@@ -674,7 +674,12 @@ def arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--volume-decimals", type=int, default=8)
     parser.add_argument("--spread-decimals", type=int, default=8)
     parser.add_argument("--bps-decimals", type=int, default=2)
-    parser.add_argument("--price-decimals", type=int, default=8)
+    parser.add_argument(
+        "--price-decimals",
+        type=int,
+        default=-1,
+        help="round prices to this many decimals; negative keeps them as traded",
+    )
     add_remote_args(parser, job_label="stats")
     return parser
 
