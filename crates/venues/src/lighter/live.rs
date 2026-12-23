@@ -910,7 +910,13 @@ impl Session {
         };
         self.orders.reset_nonce(key, rest.next_nonce().await?);
         let batch = self.orders.cancel_all_batch(key, now_timestamp_ns())?;
-        let reply = rest.send(&batch).await?;
+        let reply = match rest.send(&batch).await {
+            Ok(reply) => reply,
+            Err(error) => {
+                self.orders.forget_batch(&batch.id);
+                return Err(error);
+            }
+        };
         let refused = matches!(reply, SendReply::Refused { .. });
         self.orders
             .on_send_reply_for(&batch.id, reply.clone(), now_timestamp_ns())

@@ -941,6 +941,12 @@ impl LighterOrders {
         self.apply_send_reply(batch, reply, now)
     }
 
+    /// Stop waiting on a batch whose send failed: no reply to it will come, and
+    /// the nonce is not read again while a batch is in flight.
+    pub(crate) fn forget_batch(&mut self, request_id: &str) {
+        self.in_flight.retain(|batch| batch.id != request_id);
+    }
+
     /// Convenience for tests that send one batch at a time without tracking IDs.
     #[cfg(test)]
     pub(crate) fn on_send_reply(

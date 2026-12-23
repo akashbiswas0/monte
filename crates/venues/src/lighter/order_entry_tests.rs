@@ -1587,6 +1587,9 @@ impl MockApi {
                 };
                 let is_send = request.path.starts_with("sendTx");
                 let _ = requests_tx.send(request);
+                if reply == Some(json!("drop")) {
+                    continue;
+                }
                 if is_send {
                     let (lock, released) = &*held;
                     let _guard = released
@@ -1629,6 +1632,7 @@ impl MockApi {
     }
 
     /// Answer `path` with each of `bodies` in turn, then the last again.
+    /// `json!("drop")` closes the connection without an answer.
     fn replies(&self, path: &str, bodies: Vec<Value>) {
         self.replies
             .lock()
@@ -2082,6 +2086,63 @@ fn a_lost_connection_reconnects_and_settles_the_missed_fills() {
     );
     assert!(venue.check_health().is_ok());
     assert!(socket.connection_count() >= 2);
+}
+
+/// A recovery cancel-all whose send fails is sent again. The failed one gets
+/// no reply, so it must not count as in flight: the nonce would not be read
+/// again after the next refusal, and no order or cancel would go out.
+#[test]
+fn a_recovery_cancel_all_that_failed_to_send_does_not_block_later_orders() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    let (mut venue, index) = trading_with_a_partial_fill(&socket, &api, Duration::from_secs(2));
+    api.reply("nextNonce", json!({"code": 200, "nonce": 41}));
+    api.reply(
+        "accountInactiveOrders",
+        json!({"code": 200, "orders": [
+            order_json(index, 700, "canceled", "2500.0", "1000.0"),
+        ]}),
+    );
+    let now_ms = now_timestamp_ns() / 1_000_000;
+    api.reply(
+        "trades",
+        json!({"code": 200, "trades": [
+            trade_json_at(1, index, 700, Side::Buy, "1000.0", true, now_ms),
+        ]}),
+    );
+    api.reply("account", account_reply("1000.0"));
+    api.replies("sendTx", vec![json!("drop"), json!("accept")]);
+    socket.close();
+    api.expect_send();
+    api.expect_send();
+    let events = wait_for(&mut venue, |events| !events.is_empty());
+    assert!(
+        matches!(events.as_slice(), [OrderEvent::Expired { .. }]),
+        "{events:?}"
+    );
+
+    socket.send_replies(vec![
+        json!({"error": {"code": 21739, "message": "not enough margin"}}),
+        json!("accept"),
+    ]);
+    // Orders are refused as reconnecting until the position is confirmed.
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        let id = format!("refused-{attempt}");
+        venue.submit(submit(&id, Side::Buy, 0.0097, 2500.0)).unwrap();
+        let events = wait_for(&mut venue, |events| !events.is_empty());
+        match events.as_slice() {
+            [OrderEvent::Rejected { reason: RejectReason::Reconnecting(_), .. }] => {}
+            [OrderEvent::Rejected { .. }] => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    socket.expect_send();
+    venue
+        .submit(submit("next", Side::Buy, 0.0097, 2500.0))
+        .unwrap();
+    socket.expect_send();
 }
 
 /// `Rest::trades_since` paginates until a page contains a trade older than
