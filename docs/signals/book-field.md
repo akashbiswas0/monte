@@ -40,6 +40,8 @@ zero-indexed aggregate order book level for one instrument.
   so offline both settings give the same value.
 - **Invalid when:**
   - The requested `level` does not exist on `side`.
+  - With `exclude_own_orders=true`, reaching the requested level would require
+    skipping 16 or more levels occupied entirely by our orders.
   - `field` is `near_price` or `far_price` and the level has no AMM curve
     range.
 

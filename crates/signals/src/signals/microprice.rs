@@ -28,12 +28,10 @@
 //!   shared price.
 
 use monte_config::SignalConfig;
-use monte_core::{InstrumentId, Side, SignalId};
+use monte_core::{InstrumentId, SignalId};
 use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
-use crate::own_orders::{
-    KEPT_LEVELS, KeptLevel, OwnRestingOrders, keep_levels, levels_without_own,
-};
+use crate::own_orders::KeptLevel;
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
     optional_bool_param, required_id, required_string_param,
@@ -45,10 +43,6 @@ struct MicropriceSignal {
     instrument: InstrumentId,
     book_update_subscriptions: Vec<InstrumentId>,
     own_resting_order_subscriptions: Vec<InstrumentId>,
-    /// The book's best levels at the last book update, kept only with
-    /// `exclude_own_orders`.
-    bids: Vec<KeptLevel>,
-    asks: Vec<KeptLevel>,
     value: SignalValue,
     is_valid: bool,
     dependencies: Vec<SignalId>,
@@ -71,6 +65,10 @@ impl Signal for MicropriceSignal {
         &self.own_resting_order_subscriptions
     }
 
+    fn adjusted_depth(&self) -> [usize; 2] {
+        [1, 1]
+    }
+
     fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         self.update_from_book(ctx, event.feed)
     }
@@ -88,7 +86,7 @@ impl Signal for MicropriceSignal {
         ctx: &SignalContext,
         _instrument: &InstrumentId,
     ) -> SignalUpdate {
-        let next = self.from_kept_levels(ctx.own_resting_orders(&self.instrument));
+        let next = self.adjusted_value(ctx);
         self.set_number_and_validity(next)
     }
 
@@ -108,9 +106,7 @@ impl MicropriceSignal {
 
     fn update_from_book(&mut self, ctx: &SignalContext, feed: &Feed) -> SignalUpdate {
         let next = if self.excludes_own_orders() {
-            keep_levels(&mut self.bids, feed.buy_book().levels(), KEPT_LEVELS);
-            keep_levels(&mut self.asks, feed.sell_book().levels(), KEPT_LEVELS);
-            self.from_kept_levels(ctx.own_resting_orders(&self.instrument))
+            self.adjusted_value(ctx)
         } else {
             let bid = feed.buy_book().best().map(KeptLevel::from);
             let ask = feed.sell_book().best().map(KeptLevel::from);
@@ -119,11 +115,9 @@ impl MicropriceSignal {
         self.set_number_and_validity(next)
     }
 
-    fn from_kept_levels(&self, own: Option<&OwnRestingOrders>) -> Option<f64> {
-        microprice(
-            levels_without_own(&self.bids, Side::Buy, own).next(),
-            levels_without_own(&self.asks, Side::Sell, own).next(),
-        )
+    fn adjusted_value(&self, ctx: &SignalContext) -> Option<f64> {
+        let (bid, ask) = ctx.adjusted_books[&self.instrument].best();
+        microprice(bid, ask)
     }
 }
 
@@ -163,8 +157,6 @@ pub(crate) fn build_microprice_signal(
             Vec::new()
         },
         instrument,
-        bids: Vec::new(),
-        asks: Vec::new(),
         value: SignalValue::default(),
         is_valid: false,
         dependencies: Vec::new(),

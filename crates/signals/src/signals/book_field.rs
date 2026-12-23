@@ -27,9 +27,6 @@ use monte_config::SignalConfig;
 use monte_core::{InstrumentId, Side, SignalId};
 use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
 
-use crate::own_orders::{
-    KEPT_LEVELS, KeptLevel, OwnRestingOrders, keep_levels, levels_without_own,
-};
 use crate::{
     BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
     optional_bool_param, required_id, required_string_param, required_usize_param,
@@ -58,9 +55,6 @@ struct BookFieldSignal {
     side: BookFieldSide,
     field: BookFieldKind,
     level: usize,
-    /// The side's best levels at the last book update, kept only with
-    /// `exclude_own_orders`.
-    levels: Vec<KeptLevel>,
     value: SignalValue,
     is_valid: bool,
     dependencies: Vec<SignalId>,
@@ -83,6 +77,14 @@ impl Signal for BookFieldSignal {
         &self.own_resting_order_subscriptions
     }
 
+    fn adjusted_depth(&self) -> [usize; 2] {
+        let n = self.level.saturating_add(1);
+        match self.side {
+            BookFieldSide::Bid => [n, 0],
+            BookFieldSide::Ask => [0, n],
+        }
+    }
+
     fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
         self.update_from_book(ctx, event.feed)
     }
@@ -100,7 +102,7 @@ impl Signal for BookFieldSignal {
         ctx: &SignalContext,
         _instrument: &InstrumentId,
     ) -> SignalUpdate {
-        let next = self.from_kept_levels(ctx.own_resting_orders(&self.instrument));
+        let next = self.adjusted_value(ctx);
         self.set_number_and_validity(next)
     }
 
@@ -123,8 +125,7 @@ impl BookFieldSignal {
             BookFieldSide::Ask => (feed.sell_book().levels(), feed.sell_book().curves()),
         };
         if !self.own_resting_order_subscriptions.is_empty() {
-            keep_levels(&mut self.levels, levels, self.level + KEPT_LEVELS);
-            let next = self.from_kept_levels(ctx.own_resting_orders(&self.instrument));
+            let next = self.adjusted_value(ctx);
             return self.set_number_and_validity(next);
         }
         let next = levels.get(self.level).and_then(|level| match self.field {
@@ -136,12 +137,13 @@ impl BookFieldSignal {
         self.set_number_and_validity(next)
     }
 
-    fn from_kept_levels(&self, own: Option<&OwnRestingOrders>) -> Option<f64> {
+    fn adjusted_value(&self, ctx: &SignalContext) -> Option<f64> {
+        let book = &ctx.adjusted_books[&self.instrument];
         let side = match self.side {
             BookFieldSide::Bid => Side::Buy,
             BookFieldSide::Ask => Side::Sell,
         };
-        let level = levels_without_own(&self.levels, side, own).nth(self.level)?;
+        let level = book.level(side, self.level)?;
         match self.field {
             BookFieldKind::Price => Some(level.price),
             BookFieldKind::Quantity => Some(level.quantity),
@@ -211,7 +213,6 @@ pub(crate) fn build_book_field_signal(
         side,
         field,
         level: required_usize_param(config, "level")?,
-        levels: Vec::new(),
         value: SignalValue::default(),
         is_valid: false,
         dependencies: Vec::new(),
@@ -222,7 +223,7 @@ pub(crate) fn build_book_field_signal(
 mod tests {
     use super::*;
     use crate::{
-        SignalGraph, SignalRegistry,
+        OwnRestingOrders, SignalGraph, SignalRegistry,
         test_support::{apply_book_from_levels, assert_notification, signal_config},
     };
     use serde_json::{Value, json};
@@ -355,6 +356,37 @@ mod tests {
         // Cancelled, the level counts whole again, with no book update.
         graph.set_own_resting_orders(&instrument, OwnRestingOrders::default());
         assert_eq!(read(&graph, "BookField:quantity"), Some(5.0));
+    }
+
+    #[test]
+    fn deeper_subscribers_do_not_extend_the_own_order_cutoff() {
+        let mut graph = SignalGraph::from_configs(
+            &[
+                excluding("BookField:second", "price", 1),
+                excluding("BookField:deep", "price", 18),
+                excluding("BookField:missing", "price", usize::MAX),
+            ],
+            &SignalRegistry::with_builtins(),
+        )
+        .unwrap();
+        let instrument = InstrumentId::from("EX.A");
+        let second = SignalId::from("BookField:second");
+        let bids = (0..40).map(|i| (100.0 - f64::from(i), 1.0)).collect();
+        apply_book_from_levels(&mut graph, "EX.A", bids, vec![(102.0, 1.0)]);
+        assert!(!graph.is_valid(&SignalId::from("BookField:missing")));
+
+        // Keep the first bid external, then empty 15 or 16 consecutive levels.
+        let orders = |n| {
+            OwnRestingOrders::from_orders((1..=n).map(|i| (Side::Buy, 100.0 - f64::from(i), 1.0)))
+        };
+        graph.set_own_resting_orders(&instrument, orders(15));
+        assert!(graph.is_valid(&second));
+        assert_eq!(graph.signal_value(&second), Some(SignalValue::Number(84.0)));
+        graph.set_own_resting_orders(&instrument, orders(16));
+        assert!(!graph.is_valid(&second));
+        graph.set_own_resting_orders(&instrument, OwnRestingOrders::default());
+        assert!(graph.is_valid(&second));
+        assert_eq!(graph.signal_value(&second), Some(SignalValue::Number(99.0)));
     }
 
     #[test]
