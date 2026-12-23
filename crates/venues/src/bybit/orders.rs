@@ -989,10 +989,16 @@ impl BybitOrders {
         order.cancel_requested = false;
         order.retry_cancel_on_ack = false;
         order.covered_by_cancel_all = false;
+        // An accepted order the venue no longer has usually just filled. Wait
+        // for the private stream to say how it ended.
+        let reason = match classify_cancel_code(code, msg) {
+            RejectReason::OrderNotLive(_) if order.accepted => RejectReason::OrderAlreadyFilled,
+            reason => reason,
+        };
         events.push(stamp.event(OrderEvent::CancelRejected {
             timestamp: stamp.timestamp(),
             internal_order_id: internal_order_id.clone(),
-            reason: classify_cancel_code(code, msg),
+            reason,
             transaction_hash: None,
         }));
     }
