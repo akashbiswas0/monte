@@ -228,15 +228,13 @@ impl QfexOrderTracker {
                 }) else {
                     return Vec::new();
                 };
-                if let Some(order) = self.orders.get_mut(&internal_id) {
-                    if order.terminal {
-                        return Vec::new();
-                    }
-                    order.cancel_requested = false;
+                if self.orders.get(&internal_id).is_some_and(|o| o.terminal) {
+                    return Vec::new();
                 }
+                let refused = self.take_refused_cancel(&internal_id).unwrap_or(internal_id);
                 vec![VenueEvent::local(OrderEvent::CancelRejected {
                     timestamp: local_ts,
-                    internal_order_id: internal_id,
+                    internal_order_id: refused,
                     reason,
                     transaction_hash: None,
                 })]
@@ -301,7 +299,7 @@ impl QfexOrderTracker {
                     qty_lots: pending.new_qty_lots,
                     filled_lots: 0,
                     reduce_only: new_reduce_only.unwrap_or(pending.reduce_only),
-                    cancel_requested: false,
+                    cancel_requested: pending.cancel_requested,
                     acked: true,
                     terminal: false,
                 };
