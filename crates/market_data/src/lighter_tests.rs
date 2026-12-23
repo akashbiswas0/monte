@@ -972,6 +972,47 @@ fn trade_payload_fields(row: Value) -> Vec<(String, Value)> {
 /// Public trades with `ask_account_id`, `bid_account_id`, `ask_id`, and
 /// `bid_id` preserve those values in Avro; trades omitting them (e.g.
 /// liquidations or special trades) record `null`, and both replay cleanly.
+/// One message lists its trades newest first. Recording them that way leaves
+/// the oldest price as the market's last trade.
+#[test]
+fn trades_in_one_message_are_recorded_oldest_first() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let trade = |id: i64, kind: &str| {
+        json!({
+            "trade_id": id, "ask_id": id, "tx_hash": "0x01", "type": kind,
+            "price": "4012.75", "size": "0.5000", "is_maker_ask": false, "timestamp": now_ms
+        })
+    };
+    let message = json!({
+        "channel": "trade:4510",
+        "type": "update/trade",
+        "trades": [trade(14, "trade"), trade(12, "trade"), trade(11, "trade")],
+        "liquidation_trades": [trade(13, "liquidation")]
+    });
+    let socket = runtime.block_on(scripted_socket(3, vec![message]));
+    with_recorder_env(
+        &runtime,
+        "lighter_trade_order",
+        &[4510],
+        &[("LIGHTER_WS_URL", Some(socket.url.as_str()))],
+        |root| {
+            runtime
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_secs(20), run_from_env()).await
+                })
+                .expect("the recorder ends")
+                .expect_err("the venue closed");
+            let files = segment_files(&root.join("market_data/lighter/spot/events/WEETHUSDC"));
+            let reader = apache_avro::Reader::new(std::fs::File::open(&files[0]).unwrap()).unwrap();
+            let ids: Vec<_> = reader
+                .map(|row| avro_optional_long(&trade_payload_fields(row.unwrap()), "askOrderId"))
+                .collect();
+            assert_eq!(ids, [Some(11), Some(12), Some(13), Some(14)]);
+        },
+    );
+}
+
 #[test]
 fn trades_record_account_and_order_ids_and_replay() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

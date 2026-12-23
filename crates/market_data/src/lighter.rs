@@ -636,7 +636,11 @@ impl App {
         let Some(market) = self.markets_by_index.get_mut(&market_index) else {
             return Ok(());
         };
-        for trade in message.trades.into_iter().chain(message.liquidation_trades) {
+        // One message lists its trades newest first.
+        let mut trades = message.trades;
+        trades.extend(message.liquidation_trades);
+        trades.sort_by_key(|trade| trade.trade_id);
+        for trade in trades {
             let timestamp_ns = trade
                 .transaction_time
                 .map(|value| timestamp_us_to_ns(VENUE, value))
