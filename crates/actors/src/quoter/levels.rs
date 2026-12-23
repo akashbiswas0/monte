@@ -16,14 +16,11 @@
 //! A side holding a submit that is not yet accepted and cannot be canceled
 //! sends no new levels until it is accepted.
 
-use monte_core::Side;
+use monte_core::{InternalOrderId, Side};
 
 use super::{QuoterPriceChangeMode, active_replacement_status, improves_quote, nearly_equal};
 use crate::helpers::{edge_bps, grid_index_to_price, order_quantity, snap_to_grid_index};
-use crate::{
-    Actor, ActorContext, ActorOrderEvent, ActorOrderEventKind, ActorOrderStatus, OrderIntent,
-    Quoter, RestingOrder, StrategyMode,
-};
+use crate::{ActorContext, ActorOrderStatus, OrderIntent, Quoter, RestingOrder, StrategyMode};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Level {
@@ -38,6 +35,7 @@ impl Quoter {
         side: Side,
         raw_price: f64,
         submit_edge_bps: f64,
+        refused: &[&InternalOrderId],
         intents: &mut Vec<OrderIntent>,
     ) {
         let levels = self.desired_levels(ctx, side, raw_price, submit_edge_bps);
@@ -110,30 +108,22 @@ impl Quoter {
                 let submitted = self.submit_levels(ctx, side, &missing, intents);
                 if !awaiting_submit && submitted == 0 {
                     self.cancel_orders(ctx, stale, intents);
-                } else if live.len() > self.num_levels {
-                    // A refused cancel can leave more than a full ladder at
-                    // rest. The excess already has resting replacements, even
-                    // if the next submit is still pending or later fails.
-                    let resting = |order: &&RestingOrder| order.status == ActorOrderStatus::Resting;
-                    let count = live.iter().copied().filter(resting).count();
-                    if count > self.num_levels {
-                        // Drop the levels farthest from the target ladder
-                        // first, independent of the orders' creation order.
-                        let mut surplus: Vec<_> = stale.filter(resting).collect();
-                        if let (Some(inner), Some(outer)) = (levels.first(), levels.last()) {
-                            let center = inner.price.midpoint(outer.price);
-                            surplus.sort_by(|a, b| {
-                                (b.price - center)
-                                    .abs()
-                                    .total_cmp(&(a.price - center).abs())
-                            });
-                        }
-                        self.cancel_orders(
-                            ctx,
-                            surplus.into_iter().take(count - self.num_levels),
-                            intents,
-                        );
-                    }
+                } else if !refused.is_empty() {
+                    // Pending submits do not cover stale levels. Retry only
+                    // refused cancels already covered by resting replacements.
+                    let resting = live
+                        .iter()
+                        .filter(|o| o.status == ActorOrderStatus::Resting)
+                        .count();
+                    let retries = stale.filter(|o| {
+                        o.status == ActorOrderStatus::Resting
+                            && refused.contains(&&o.internal_order_id)
+                    });
+                    self.cancel_orders(
+                        ctx,
+                        retries.take(resting.saturating_sub(self.num_levels)),
+                        intents,
+                    );
                 }
             }
             // The strategy build refuses `Modify` with more than one level:
@@ -142,37 +132,6 @@ impl Quoter {
                 self.cancel_orders(ctx, stale, intents);
                 self.submit_levels(ctx, side, &missing, intents);
             }
-        }
-    }
-
-    pub(super) fn on_levels_order_event(
-        &self,
-        ctx: &ActorContext,
-        event: &ActorOrderEvent,
-    ) -> Vec<OrderIntent> {
-        match event.event {
-            ActorOrderEventKind::Accepted => self.on_signal_update(ctx),
-            ActorOrderEventKind::CancelAccepted
-                if matches!(
-                    self.price_change_mode,
-                    QuoterPriceChangeMode::CancelThenSubmit
-                        | QuoterPriceChangeMode::SubmitThenCancel
-                ) =>
-            {
-                self.on_signal_update(ctx)
-            }
-            // As with one level: the stale level still rests beside its
-            // replacement.
-            ActorOrderEventKind::CancelRejected { .. }
-                if matches!(
-                    self.price_change_mode,
-                    QuoterPriceChangeMode::CancelAndSubmit
-                        | QuoterPriceChangeMode::SubmitThenCancel
-                ) =>
-            {
-                self.on_signal_update(ctx)
-            }
-            _ => Vec::new(),
         }
     }
 

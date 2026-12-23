@@ -1719,6 +1719,32 @@ mod tests {
     }
 
     #[test]
+    fn simultaneous_refusals_keep_one_bid_even_without_an_exact_match() {
+        let quoter = Quoter::with_price_change_mode(
+            sample_actor_params("Quoter:q1"),
+            0.5,
+            QuoterPriceChangeMode::SubmitThenCancel,
+        );
+        let old = resting_order(Side::Buy, 99.5, 1000.0);
+        let new = resting_order(Side::Buy, 99.985, 1000.0);
+        let mut context = ctx(
+            0.0,
+            StrategyMode::Normal,
+            true,
+            vec![old.clone(), new.clone()],
+        );
+        context.tick_size = 0.005;
+        let first = refused_cancel(&old);
+        let second = refused_cancel(&new);
+        for events in [[&first, &second], [&second, &first]] {
+            assert_eq!(
+                quoter.on_order_events(&context, &events),
+                vec![cancel_order(&old)]
+            );
+        }
+    }
+
+    #[test]
     fn ladder_retries_surplus_level_while_the_next_submit_is_pending() {
         let quoter = Quoter::with_price_change_mode(
             sample_actor_params("Quoter:q1"),
@@ -1731,6 +1757,10 @@ mod tests {
         let mut buys = level_orders(Side::Buy, &[1997.0, 1996.0, 1995.0, 1998.0, 1999.0]);
         buys[4].status = ActorOrderStatus::PendingSubmit;
         let context = ctx(0.0, StrategyMode::Normal, true, buys.clone());
+        // The same snapshot can occur during a normal reprice. Wait for
+        // the remaining submit unless the venue specifically refused a cancel.
+        let normal = quoter.on_signal_update(&context);
+        assert!(intents_on_side(&normal, Side::Buy, &buys).is_empty());
         let intents = quoter.on_order_event(&context, &refused_cancel(&buys[2]));
         assert_eq!(
             intents_on_side(&intents, Side::Buy, &buys),
