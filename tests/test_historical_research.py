@@ -21,6 +21,7 @@ from monte.signal_sampling.historical_research import (
     _concatenate_csv_shards,
     _run_checked,
     partitions_for_range,
+    _remote_simulation_job_id,
 )
 from monte.signals import Midpoint
 from monte.strategy import (
@@ -861,6 +862,11 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("strategy.json", uploaded_files)
             uploaded_spec = uploaded_files["simulation.json"]
             uploaded_strategy = uploaded_files["strategy.json"]
+            job_id = Path(uploaded_spec["strategy_path"]).parent.name
+            self.assertRegex(
+                job_id,
+                r"^simulation_KURU1\.MONUSDC_1782018000000000000_1782018300000000000_[0-9a-f]{15}$",
+            )
             self.assertNotIn("strategy", uploaded_spec)
             self.assertEqual(uploaded_strategy["actors"][0]["type"], "Quoter")
             self.assertEqual(uploaded_spec["market_data_root"], "/data/market_data/fal")
@@ -868,7 +874,7 @@ class HistoricalResearchTests(unittest.TestCase):
                 uploaded_spec["strategy_path"],
                 (
                     "/data/historical_outputs/"
-                    "simulation_KURU1.MONUSDC_1782018000000000000_1782018300000000000/"
+                    f"{job_id}/"
                     "strategy.json"
                 ),
             )
@@ -877,12 +883,12 @@ class HistoricalResearchTests(unittest.TestCase):
                 {
                     "fills_csv": (
                         "/data/historical_outputs/"
-                        "simulation_KURU1.MONUSDC_1782018000000000000_1782018300000000000/"
+                        f"{job_id}/"
                         "fills.csv"
                     ),
                     "states_csv": (
                         "/data/historical_outputs/"
-                        "simulation_KURU1.MONUSDC_1782018000000000000_1782018300000000000/"
+                        f"{job_id}/"
                         "states.csv"
                     ),
                 },
@@ -912,13 +918,28 @@ class HistoricalResearchTests(unittest.TestCase):
                 "MARKET_DATA_ROOT=/data/market_data/fal "
                 "target/release/strategy_simulation "
                 "--config /data/historical_outputs/"
-                "simulation_KURU1.MONUSDC_1782018000000000000_1782018300000000000/"
+                f"{job_id}/"
                 "simulation.json",
                 remote_run,
             )
             self.assertIn("summary.json", remote_run)
             self.assertIn("fills.csv states.csv summary.json", remote_run)
             self.assertIn("tar -czf", remote_run)
+
+    def test_simulations_of_one_window_get_their_own_remote_folders(self) -> None:
+        spec = {
+            "simulator": {"instrument": "KURU1.MONUSDC"},
+            "start_ns": 1782018000000000000,
+            "end_ns": 1782018300000000000,
+        }
+        narrow = _remote_simulation_job_id(spec, {"baseline_edge_bps": 1})
+
+        self.assertEqual(narrow, _remote_simulation_job_id(dict(spec), {"baseline_edge_bps": 1}))
+        self.assertNotEqual(narrow, _remote_simulation_job_id(spec, {"baseline_edge_bps": 25}))
+        self.assertNotEqual(
+            narrow,
+            _remote_simulation_job_id({**spec, "order_latency_ns": 1}, {"baseline_edge_bps": 1}),
+        )
 
     def test_simulation_prefetch_covers_the_receive_lookahead(self) -> None:
         client = RemoteHistoricalResearchClient(
