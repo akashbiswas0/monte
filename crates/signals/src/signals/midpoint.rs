@@ -15,92 +15,24 @@
 //!   move the midpoint. Also recomputes when only our orders change.
 //! - Becomes invalid when either side of the book is missing or crossed.
 
+use super::book_signal::{self, BookReader};
+use crate::own_orders::AdjustedBook;
+use crate::{BuildError, Signal, optional_bool_param};
 use monte_config::SignalConfig;
-use monte_core::{InstrumentId, SignalId};
-use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
+use monte_feed::Feed;
 
-use crate::{
-    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
-    optional_bool_param, required_id, required_string_param,
-};
+struct Midpoint;
 
-#[derive(Clone, Debug)]
-struct MidpointSignal {
-    id: SignalId,
-    instrument: InstrumentId,
-    book_update_subscriptions: Vec<InstrumentId>,
-    own_resting_order_subscriptions: Vec<InstrumentId>,
-    value: SignalValue,
-    is_valid: bool,
-    dependencies: Vec<SignalId>,
-}
-
-impl Signal for MidpointSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
+impl BookReader for Midpoint {
+    fn read(&self, feed: &Feed) -> Option<f64> {
+        midpoint(
+            feed.best_bid().map(|level| level.price),
+            feed.best_ask().map(|level| level.price),
+        )
     }
 
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn book_update_subscriptions(&self) -> &[InstrumentId] {
-        &self.book_update_subscriptions
-    }
-
-    fn own_resting_order_subscriptions(&self) -> &[InstrumentId] {
-        &self.own_resting_order_subscriptions
-    }
-
-    fn adjusted_depth(&self) -> [usize; 2] {
-        [1, 1]
-    }
-
-    fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        self.update_from_book(ctx, event.feed)
-    }
-
-    fn on_multi_level_book_update(
-        &mut self,
-        ctx: &SignalContext,
-        event: &FeedMultiLevelBookUpdate,
-    ) -> SignalUpdate {
-        self.update_from_book(ctx, event.feed)
-    }
-
-    fn on_own_resting_orders_update(
-        &mut self,
-        ctx: &SignalContext,
-        _instrument: &InstrumentId,
-    ) -> SignalUpdate {
-        let next = self.adjusted_value(ctx);
-        self.set_number_and_validity(next)
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-impl MidpointSignal {
-    fn update_from_book(&mut self, ctx: &SignalContext, feed: &Feed) -> SignalUpdate {
-        let next = if self.own_resting_order_subscriptions.is_empty() {
-            midpoint(
-                feed.best_bid().map(|level| level.price),
-                feed.best_ask().map(|level| level.price),
-            )
-        } else {
-            self.adjusted_value(ctx)
-        };
-        self.set_number_and_validity(next)
-    }
-
-    fn adjusted_value(&self, ctx: &SignalContext) -> Option<f64> {
-        let (bid, ask) = ctx.adjusted_books[&self.instrument].best();
+    fn read_adjusted(&self, book: &AdjustedBook) -> Option<f64> {
+        let (bid, ask) = book.best();
         midpoint(bid.map(|x| x.price), ask.map(|x| x.price))
     }
 }
@@ -110,32 +42,12 @@ fn midpoint(bid: Option<f64>, ask: Option<f64>) -> Option<f64> {
     (bid > 0.0 && ask > 0.0 && bid <= ask).then_some((bid + ask) / 2.0)
 }
 
-impl MutableSignalState for MidpointSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
-    }
-}
-
 pub(crate) fn build_midpoint_signal(config: &SignalConfig) -> Result<Box<dyn Signal>, BuildError> {
-    let instrument: InstrumentId = required_string_param(config, "instrument")?.into();
-    let exclude_own_orders = optional_bool_param(config, "exclude_own_orders", false)?;
-    Ok(Box::new(MidpointSignal {
-        id: required_id(config)?,
-        book_update_subscriptions: vec![instrument.clone()],
-        own_resting_order_subscriptions: if exclude_own_orders {
-            vec![instrument.clone()]
-        } else {
-            Vec::new()
-        },
-        instrument,
-        value: SignalValue::default(),
-        is_valid: false,
-        dependencies: Vec::new(),
-    }))
+    book_signal::build(
+        config,
+        Midpoint,
+        optional_bool_param(config, "exclude_own_orders", false)?,
+    )
 }
 
 #[cfg(test)]

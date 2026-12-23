@@ -27,96 +27,23 @@
 //!   positive, or the book is crossed. A locked book (bid == ask) gives the
 //!   shared price.
 
+use super::book_signal::{self, BookReader};
+use crate::own_orders::{AdjustedBook, KeptLevel};
+use crate::{BuildError, Signal, optional_bool_param};
 use monte_config::SignalConfig;
-use monte_core::{InstrumentId, SignalId};
-use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
+use monte_feed::Feed;
 
-use crate::own_orders::KeptLevel;
-use crate::{
-    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
-    optional_bool_param, required_id, required_string_param,
-};
+struct Microprice;
 
-#[derive(Clone, Debug)]
-struct MicropriceSignal {
-    id: SignalId,
-    instrument: InstrumentId,
-    book_update_subscriptions: Vec<InstrumentId>,
-    own_resting_order_subscriptions: Vec<InstrumentId>,
-    value: SignalValue,
-    is_valid: bool,
-    dependencies: Vec<SignalId>,
-}
-
-impl Signal for MicropriceSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
+impl BookReader for Microprice {
+    fn read(&self, feed: &Feed) -> Option<f64> {
+        let bid = feed.buy_book().best().map(KeptLevel::from);
+        let ask = feed.sell_book().best().map(KeptLevel::from);
+        microprice(bid, ask)
     }
 
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn book_update_subscriptions(&self) -> &[InstrumentId] {
-        &self.book_update_subscriptions
-    }
-
-    fn own_resting_order_subscriptions(&self) -> &[InstrumentId] {
-        &self.own_resting_order_subscriptions
-    }
-
-    fn adjusted_depth(&self) -> [usize; 2] {
-        [1, 1]
-    }
-
-    fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        self.update_from_book(ctx, event.feed)
-    }
-
-    fn on_multi_level_book_update(
-        &mut self,
-        ctx: &SignalContext,
-        event: &FeedMultiLevelBookUpdate,
-    ) -> SignalUpdate {
-        self.update_from_book(ctx, event.feed)
-    }
-
-    fn on_own_resting_orders_update(
-        &mut self,
-        ctx: &SignalContext,
-        _instrument: &InstrumentId,
-    ) -> SignalUpdate {
-        let next = self.adjusted_value(ctx);
-        self.set_number_and_validity(next)
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-impl MicropriceSignal {
-    fn excludes_own_orders(&self) -> bool {
-        !self.own_resting_order_subscriptions.is_empty()
-    }
-
-    fn update_from_book(&mut self, ctx: &SignalContext, feed: &Feed) -> SignalUpdate {
-        let next = if self.excludes_own_orders() {
-            self.adjusted_value(ctx)
-        } else {
-            let bid = feed.buy_book().best().map(KeptLevel::from);
-            let ask = feed.sell_book().best().map(KeptLevel::from);
-            microprice(bid, ask)
-        };
-        self.set_number_and_validity(next)
-    }
-
-    fn adjusted_value(&self, ctx: &SignalContext) -> Option<f64> {
-        let (bid, ask) = ctx.adjusted_books[&self.instrument].best();
+    fn read_adjusted(&self, book: &AdjustedBook) -> Option<f64> {
+        let (bid, ask) = book.best();
         microprice(bid, ask)
     }
 }
@@ -133,34 +60,14 @@ fn microprice(bid: Option<KeptLevel>, ask: Option<KeptLevel>) -> Option<f64> {
     })
 }
 
-impl MutableSignalState for MicropriceSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
-    }
-}
-
 pub(crate) fn build_microprice_signal(
     config: &SignalConfig,
 ) -> Result<Box<dyn Signal>, BuildError> {
-    let instrument: InstrumentId = required_string_param(config, "instrument")?.into();
-    let exclude_own_orders = optional_bool_param(config, "exclude_own_orders", false)?;
-    Ok(Box::new(MicropriceSignal {
-        id: required_id(config)?,
-        book_update_subscriptions: vec![instrument.clone()],
-        own_resting_order_subscriptions: if exclude_own_orders {
-            vec![instrument.clone()]
-        } else {
-            Vec::new()
-        },
-        instrument,
-        value: SignalValue::default(),
-        is_valid: false,
-        dependencies: Vec::new(),
-    }))
+    book_signal::build(
+        config,
+        Microprice,
+        optional_bool_param(config, "exclude_own_orders", false)?,
+    )
 }
 
 #[cfg(test)]

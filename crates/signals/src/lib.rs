@@ -696,8 +696,7 @@ impl SignalGraph {
     ) {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        self.context.clear_book_pricing_cache();
-        self.context.capture_book(event.feed);
+        self.context.prepare_book_update(event.feed);
         let subs = event.feed.subscriptions();
         if let Some(indices) = subs.book_update_subscriber_indices_for_graph(self.id) {
             self.process_event_for_indices_into(
@@ -736,8 +735,7 @@ impl SignalGraph {
     ) {
         #[cfg(feature = "profiling")]
         let start = self.profile.enabled().then(Instant::now);
-        self.context.clear_book_pricing_cache();
-        self.context.capture_book(event.feed);
+        self.context.prepare_book_update(event.feed);
         let subs = event.feed.subscriptions();
         if let Some(indices) = subs.book_update_subscriber_indices_for_graph(self.id) {
             self.process_event_for_indices_into(

@@ -23,14 +23,12 @@
 //! - Becomes invalid when the requested level is not present, and for
 //!   `near_price` or `far_price` when the level has no curve range.
 
+use super::book_signal::{self, BookReader};
+use crate::own_orders::AdjustedBook;
+use crate::{BuildError, Signal, optional_bool_param, required_string_param, required_usize_param};
 use monte_config::SignalConfig;
-use monte_core::{InstrumentId, Side, SignalId};
-use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate};
-
-use crate::{
-    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
-    optional_bool_param, required_id, required_string_param, required_usize_param,
-};
+use monte_core::Side;
+use monte_feed::Feed;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BookFieldSide {
@@ -46,37 +44,13 @@ enum BookFieldKind {
     FarPrice,
 }
 
-#[derive(Clone, Debug)]
-struct BookFieldSignal {
-    id: SignalId,
-    instrument: InstrumentId,
-    book_update_subscriptions: Vec<InstrumentId>,
-    own_resting_order_subscriptions: Vec<InstrumentId>,
+struct BookField {
     side: BookFieldSide,
     field: BookFieldKind,
     level: usize,
-    value: SignalValue,
-    is_valid: bool,
-    dependencies: Vec<SignalId>,
 }
 
-impl Signal for BookFieldSignal {
-    fn id(&self) -> &SignalId {
-        &self.id
-    }
-
-    fn dependencies(&self) -> &[SignalId] {
-        &self.dependencies
-    }
-
-    fn book_update_subscriptions(&self) -> &[InstrumentId] {
-        &self.book_update_subscriptions
-    }
-
-    fn own_resting_order_subscriptions(&self) -> &[InstrumentId] {
-        &self.own_resting_order_subscriptions
-    }
-
+impl BookReader for BookField {
     fn adjusted_depth(&self) -> [usize; 2] {
         let n = self.level.saturating_add(1);
         match self.side {
@@ -85,60 +59,23 @@ impl Signal for BookFieldSignal {
         }
     }
 
-    fn on_book_update(&mut self, ctx: &SignalContext, event: &FeedBookUpdate) -> SignalUpdate {
-        self.update_from_book(ctx, event.feed)
-    }
-
-    fn on_multi_level_book_update(
-        &mut self,
-        ctx: &SignalContext,
-        event: &FeedMultiLevelBookUpdate,
-    ) -> SignalUpdate {
-        self.update_from_book(ctx, event.feed)
-    }
-
-    fn on_own_resting_orders_update(
-        &mut self,
-        ctx: &SignalContext,
-        _instrument: &InstrumentId,
-    ) -> SignalUpdate {
-        let next = self.adjusted_value(ctx);
-        self.set_number_and_validity(next)
-    }
-
-    fn value(&self) -> SignalValue {
-        self.value.clone()
-    }
-
-    fn is_valid(&self) -> bool {
-        self.is_valid
-    }
-}
-
-impl BookFieldSignal {
-    /// Reads the one level asked for. Aggregating the whole side first would
-    /// walk and allocate every level of a book to answer for one of them,
-    /// which on a deep venue book costs far more than the read itself.
-    fn update_from_book(&mut self, ctx: &SignalContext, feed: &Feed) -> SignalUpdate {
+    // Inline the level lookup into the specialized callback so direct reads
+    // avoid an extra call and returning an intermediate Option.
+    #[inline(always)]
+    fn read(&self, feed: &Feed) -> Option<f64> {
         let (levels, curves) = match self.side {
             BookFieldSide::Bid => (feed.buy_book().levels(), feed.buy_book().curves()),
             BookFieldSide::Ask => (feed.sell_book().levels(), feed.sell_book().curves()),
         };
-        if !self.own_resting_order_subscriptions.is_empty() {
-            let next = self.adjusted_value(ctx);
-            return self.set_number_and_validity(next);
-        }
-        let next = levels.get(self.level).and_then(|level| match self.field {
+        levels.get(self.level).and_then(|level| match self.field {
             BookFieldKind::Price => Some(level.price),
             BookFieldKind::Quantity => Some(level.quantity()),
             BookFieldKind::NearPrice => curves.get(level.price).map(|curve| curve.near_price),
             BookFieldKind::FarPrice => curves.get(level.price).map(|curve| curve.far_price),
-        });
-        self.set_number_and_validity(next)
+        })
     }
 
-    fn adjusted_value(&self, ctx: &SignalContext) -> Option<f64> {
-        let book = &ctx.adjusted_books[&self.instrument];
+    fn read_adjusted(&self, book: &AdjustedBook) -> Option<f64> {
         let side = match self.side {
             BookFieldSide::Bid => Side::Buy,
             BookFieldSide::Ask => Side::Sell,
@@ -150,16 +87,6 @@ impl BookFieldSignal {
             // Refused with `exclude_own_orders` when the signal is built.
             BookFieldKind::NearPrice | BookFieldKind::FarPrice => None,
         }
-    }
-}
-
-impl MutableSignalState for BookFieldSignal {
-    fn value_mut(&mut self) -> &mut SignalValue {
-        &mut self.value
-    }
-
-    fn valid_mut(&mut self) -> &mut bool {
-        &mut self.is_valid
     }
 }
 
@@ -200,32 +127,18 @@ pub(crate) fn build_book_field_signal(
         });
     }
 
-    let instrument: InstrumentId = required_string_param(config, "instrument")?.into();
-    Ok(Box::new(BookFieldSignal {
-        id: required_id(config)?,
-        book_update_subscriptions: vec![instrument.clone()],
-        own_resting_order_subscriptions: if exclude_own_orders {
-            vec![instrument.clone()]
-        } else {
-            Vec::new()
-        },
-        instrument,
-        side,
-        field,
-        level: required_usize_param(config, "level")?,
-        value: SignalValue::default(),
-        is_valid: false,
-        dependencies: Vec::new(),
-    }))
+    let level = required_usize_param(config, "level")?;
+    book_signal::build(config, BookField { side, field, level }, exclude_own_orders)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        OwnRestingOrders, SignalGraph, SignalRegistry,
+        OwnRestingOrders, SignalGraph, SignalRegistry, SignalValue,
         test_support::{apply_book_from_levels, assert_notification, signal_config},
     };
+    use monte_core::{InstrumentId, SignalId};
     use serde_json::{Value, json};
 
     #[test]

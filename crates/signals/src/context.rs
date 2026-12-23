@@ -161,7 +161,7 @@ impl SignalContext {
         self.feed_event_id
     }
 
-    pub(crate) fn capture_book(&mut self, feed: &Feed) {
+    fn capture_book(&mut self, feed: &Feed) {
         if let Some(book) = self.adjusted_books.get_mut(feed.instrument()) {
             book.capture(feed, self.own_resting_orders.get(feed.instrument()));
         }
@@ -280,8 +280,13 @@ impl SignalContext {
             .unwrap_or(false)
     }
 
-    pub(crate) fn clear_book_pricing_cache(&self) {
-        self.book_pricing_cache.borrow_mut().clear();
+    #[inline]
+    pub(crate) fn prepare_book_update(&mut self, feed: &Feed) {
+        self.book_pricing_cache.get_mut().clear();
+        // Keep the instrument lookup off the path for graphs that read only the feed.
+        if !self.adjusted_books.is_empty() {
+            self.capture_book(feed);
+        }
     }
 
     pub fn price_for_size(
