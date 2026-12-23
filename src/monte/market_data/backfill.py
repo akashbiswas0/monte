@@ -556,7 +556,19 @@ def promote_closed_segments(
             partial = Path(tmp.name)
         try:
             shutil.copy2(source, partial)
-            partial.replace(target)
+            if overwrite:
+                partial.replace(target)
+            else:
+                # A hard link publishes the complete copy only if the name is still free.
+                try:
+                    os.link(partial, target)
+                except FileExistsError:
+                    if not filecmp.cmp(partial, target, shallow=False):
+                        raise FileExistsError(
+                            f"target segment already exists with different content: {target}"
+                        ) from None
+                    skipped_existing.append(str(target))
+                    continue
         finally:
             partial.unlink(missing_ok=True)
         copied.append(str(target))

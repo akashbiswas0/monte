@@ -446,6 +446,43 @@ class MarketDataBackfillTests(unittest.TestCase):
             self.assertEqual((archive / segment).read_bytes(), b"closed")
             self.assertEqual(list(archive.rglob("*.partial")), [])
 
+    def test_overlapping_promotions_respect_overwrite(self) -> None:
+        for data, overwrite in [(b"other", False), (b"first", False), (b"other", True)]:
+            with self.subTest(data=data, overwrite=overwrite), TemporaryDirectory() as tmp:
+                archive = Path(tmp) / "archive"
+                segment = "db/equsm/events/SPY/2026/09/18/100_200.avro"
+                target = archive / segment
+                staging = Path(tmp) / "staging"
+                (staging / segment).parent.mkdir(parents=True)
+                (staging / segment).write_bytes(data)
+
+                def promote():
+                    return promote_closed_segments(
+                        staging_market_data_root=staging,
+                        target_market_data_root=archive,
+                        exchange_subdir="db",
+                        overwrite=overwrite,
+                    )
+
+                def copy_then_publish_competitor(source: Path, partial: Path) -> None:
+                    shutil.copyfile(source, partial)
+                    # Another writer wins after the initial check but before publication.
+                    target.write_bytes(b"first")
+
+                with patch("monte.market_data.backfill.shutil.copy2", copy_then_publish_competitor):
+                    if overwrite:
+                        self.assertEqual(promote().copied, (str(target),))
+                    elif data == b"first":
+                        result = promote()
+                        self.assertEqual(result.copied, ())
+                        self.assertEqual(result.skipped_existing, (str(target),))
+                    else:
+                        with self.assertRaises(FileExistsError):
+                            promote()
+
+                self.assertEqual(target.read_bytes(), data if overwrite else b"first")
+                self.assertEqual(list(archive.rglob("*.partial")), [])
+
     def test_execute_promotes_closed_segments_from_staging(self) -> None:
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
