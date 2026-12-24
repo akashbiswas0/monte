@@ -2148,6 +2148,24 @@ fn a_fill_at_the_old_price_belongs_to_the_order_being_repriced() {
 }
 
 #[test]
+fn a_fill_left_out_of_a_push_during_a_reprice_is_recovered() {
+    for (state, size, total) in [
+        ("partially_filled", "", "0.001"),
+        ("partially_filled", "0.001", "0.002"),
+        ("filled", "", "0.003"),
+    ] {
+        let (mut orders, client, _) = spot_reprice_in_flight();
+        let row = json!({"instId":"BTC-USDT","clOrdId":client,"ordId":"oid","state":state,
+            "side":"buy","px":"95000","sz":"0.003","reqId":"","tradeId":"1","fillSz":size,
+            "fillPx":"95000","accFillSz":total});
+        orders
+            .on_message(&json!({"arg":{"channel":"orders"},"data":[row]}), 3)
+            .unwrap();
+        assert!(orders.take_needs_recovery().is_some(), "{state} {size:?}");
+    }
+}
+
+#[test]
 fn recovery_settles_a_reprice_by_the_reported_price() {
     for (px, expected) in [
         ("95000", &["ReplacedOrderGone child", "Expired test"][..]),

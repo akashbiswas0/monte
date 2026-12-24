@@ -422,10 +422,11 @@ impl OkxOrders {
         }
 
         let cl_ord_id = item["clOrdId"].as_str().unwrap_or("");
+        let before_amend = self.shows_amend(cl_ord_id, item) == Some(false);
         self.apply_status(cl_ord_id, item, super::Source::Push, now, events)?;
         if !self.awaiting_amend(cl_ord_id) {
             self.retry_deferred_cancel(cl_ord_id);
-        } else if self.shows_amend(cl_ord_id, item) != Some(false) {
+        } else if !before_amend {
             return Ok(());
         }
 
@@ -449,6 +450,15 @@ impl OkxOrders {
                 cl_ord_id, trade_id, side, fill_px, fill_sz, fill_fee, fee_ccy, exec_type, fill_at,
                 events,
             )?;
+        }
+        // Recovery finds a fill this push leaves out in the trade history.
+        if before_amend
+            && self
+                .orders
+                .get(cl_ord_id)
+                .is_some_and(|order| order.live.reported() > order.live.executed())
+        {
+            self.needs_recovery = Some(format!("OKX unresolved amendment {cl_ord_id}"));
         }
 
         Ok(())
