@@ -98,6 +98,7 @@ Options:
 | `actions_csv` | Overlay a strategy simulation's `actions.csv`. When neither `responses_csv` nor `fills_csv` is given, responses load from a sibling `responses.csv`, and fills from a sibling `fills.csv`, or failing that `responses.csv` (from runs before simulations wrote fills separately). |
 | `responses_csv` | Overlay all non-fill responses from a simulation's `responses.csv`, including rejections and expirations. |
 | `fills_csv` | Overlay a simulation's fills: a `fills.csv`, or a `responses.csv` with `fill` rows. Once `responses_csv` or `fills_csv` is given, only the files given are read, so a stale CSV beside `actions_csv` is never picked up. |
+| `feed_settings` | Replay with a strategy's [per-instrument Feed settings](../concepts/strategies/config.md#feed-settings). The simulation helper below reads them from the run's strategy file. |
 | `source_from_cloud=True` | Fetch the required partitions from object storage first, using the same manifest and rclone-backed fetch path as the historical research tooling. |
 | `remote` | rclone remote, for example `hetzner:your-bucket-name`. Defaults to `MARKET_DATA_RCLONE_REMOTE`, else a temporary rclone S3 config built from `MARKET_DATA_S3_*`. |
 | `colo` | Whose recordings to read, such as `fal`. Required with `source_from_cloud`. Without `market_data_root`, reads `/data/market_data/{colo}`. |
