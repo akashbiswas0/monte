@@ -836,7 +836,7 @@ impl PolymarketOrderTracker {
 
     /// Average price and total fee of a taker fill from the maker orders it
     /// matched, since the trade itself has one price for all of them. `None`
-    /// unless they add up to `quantity`.
+    /// unless their prices are valid and they add up to `quantity`.
     fn taker_price_and_fee(
         &self,
         trade_price: f64,
@@ -849,6 +849,9 @@ impl PolymarketOrderTracker {
         for maker in maker_orders {
             let mut price = maker.price.parse::<f64>().ok()?;
             let size = maker.matched_amount.parse::<f64>().ok()?;
+            if !(price > 0.0 && price < 1.0 && size > 0.0) {
+                return None;
+            }
             // A Mint/Merge leg is priced in the other outcome.
             if !maker.asset_id.is_empty() && maker.asset_id != self.token_id {
                 price = 1.0 - price;
@@ -1169,6 +1172,29 @@ mod tests {
         assert!((*price - 0.48).abs() < 1e-12, "{price}");
         // 4 * 0.05 * 0.30 * 0.70 + 6 * 0.05 * 0.60 * 0.40
         assert!((*fee_quote - 0.114).abs() < 1e-12, "{fee_quote}");
+    }
+
+    #[test]
+    fn a_taker_fill_ignores_an_invalid_maker_price() {
+        for bad in ["NaN", "inf", "-0.30", "0", "1.5"] {
+            // Without a fee, nothing else reads the maker's price.
+            let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
+            let request = submit_req("b1", Side::Buy, OrderType::Ioc, TimeInForce::Ioc, 10.0);
+            accept_order(&mut tracker, request, "0xbuy", "live");
+            let mut msg = trade("t1", "0xbuy", "MATCHED");
+            msg["size"] = Value::from("10");
+            msg["price"] = Value::from("0.60");
+            msg["maker_orders"] = serde_json::json!([
+                {"order_id": "m1", "asset_id": TOK, "matched_amount": "10", "price": bad}
+            ]);
+            let events = tracker
+                .on_ws_trade(&serde_json::from_value(msg).unwrap())
+                .unwrap();
+            let [VenueEvent { event: OrderEvent::Filled { price, .. }, .. }] = &events[..] else {
+                panic!("expected one fill, got {events:?}");
+            };
+            assert_eq!(*price, 0.60, "{bad}");
+        }
     }
 
     #[test]
