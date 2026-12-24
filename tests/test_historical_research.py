@@ -11,6 +11,7 @@ import tarfile
 from tempfile import TemporaryDirectory
 import threading
 import unittest
+from unittest.mock import patch
 
 from monte.signal_sampling import BookSampler, SignalSamplingSpec
 from monte.signal_sampling.historical_research import (
@@ -21,7 +22,6 @@ from monte.signal_sampling.historical_research import (
     _concatenate_csv_shards,
     _run_checked,
     partitions_for_range,
-    _remote_simulation_job_id,
 )
 from monte.signals import Midpoint
 from monte.strategy import (
@@ -927,19 +927,56 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertIn("tar -czf", remote_run)
 
     def test_simulations_of_one_window_get_their_own_remote_folders(self) -> None:
-        spec = {
-            "simulator": {"instrument": "KURU1.MONUSDC"},
-            "start_ns": 1782018000000000000,
-            "end_ns": 1782018300000000000,
-        }
-        narrow = _remote_simulation_job_id(spec, {"baseline_edge_bps": 1})
+        with TemporaryDirectory() as tmp:
+            strategy_path = Path(tmp) / "strategy.json"
+            case = {
+                "strategy_path": str(strategy_path),
+                "output": {"fills_csv": str(Path(tmp) / "fills.csv")},
+            }
+            spec = {
+                "simulator": {"instrument": "KURU1.MONUSDC"},
+                "instruments": ["KURU1.MONUSDC"],
+                "start_ns": 1782018000000000000,
+                "end_ns": 1782018300000000000,
+                "market_data_root": "/overridden",
+            }
 
-        self.assertEqual(narrow, _remote_simulation_job_id(dict(spec), {"baseline_edge_bps": 1}))
-        self.assertNotEqual(narrow, _remote_simulation_job_id(spec, {"baseline_edge_bps": 25}))
-        self.assertNotEqual(
-            narrow,
-            _remote_simulation_job_id({**spec, "order_latency_ns": 1}, {"baseline_edge_bps": 1}),
-        )
+            def folder(
+                batch: bool, *, edge: int = 1, latency: int = 0, colo: str = "fal", **config
+            ) -> str:
+                strategy_path.write_text(json.dumps({"baseline_edge_bps": edge}))
+                client = RemoteHistoricalResearchClient(
+                    RemoteHistoricalResearchConfig(host="research", colo=colo, **config)
+                )
+                payload = {**spec, "order_latency_ns": latency}
+                with patch.object(client, "_upload_remote_files", side_effect=StopIteration) as upload:
+                    with self.assertRaises(StopIteration):
+                        if batch:
+                            payload["strategy_cases"] = [{"name": "test", **case}]
+                            client.run_simulation_batch(payload)
+                        else:
+                            client.run_simulation({**payload, **case})
+                return upload.call_args.args[1][0]
+
+            for batch in (False, True):
+                with self.subTest(batch=batch):
+                    baseline = folder(batch)
+                    self.assertEqual(baseline, folder(batch, market_data_root="/data/market_data/fal"))
+                    self.assertNotEqual(baseline, folder(batch, edge=25))
+                    self.assertNotEqual(baseline, folder(batch, latency=1))
+                    self.assertNotEqual(baseline, folder(batch, market_data_root="/other"))
+                    self.assertNotEqual(
+                        baseline, folder(batch, colo="tok", market_data_root="/data/market_data/fal")
+                    )
+                    fallback = folder(batch, fallback_colos=("trds",))
+                    self.assertNotEqual(
+                        folder(batch, fallback_market_data_root="/data/market_data/trds"),
+                        fallback,
+                    )
+                    self.assertNotEqual(
+                        fallback,
+                        folder(batch, fallback_colos=("trds",), fallback_market_data_root="/other"),
+                    )
 
     def test_simulation_prefetch_covers_the_receive_lookahead(self) -> None:
         client = RemoteHistoricalResearchClient(
