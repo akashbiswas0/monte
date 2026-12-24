@@ -845,65 +845,75 @@ fn inverted_v4_ioc_buy_and_sell_swaps_encode_and_reconcile_in_named_base() {
 /// and its reported fee include it.
 #[test]
 fn v4_ioc_limit_and_fee_include_the_protocol_fee() {
-    let mut params = v4_params();
-    // Pips: 125 selling currency0 (MON), 250 buying it.
-    params.protocol_fee = 125 | (250 << 12);
-    let instrument = params.instrument.clone();
-    let pool_hash_hex = params.target.pool_key_hash_hex();
-    let mut venue = ClmmExecutionVenue::new(FakeTransport::default(), params).unwrap();
-    for (id, side, before_fee) in [
-        ("sell", Side::Sell, 0.026 / (1.0 - 625.0 / 1_000_000.0)),
-        ("buy", Side::Buy, 0.026 * (1.0 - 750.0 / 1_000_000.0)),
+    // Pips: 125 paying currency0, 250 paying currency1. A sell pays the named
+    // base, which is currency0 unless the pool is inverted. Each buy below pays
+    // 2.5 of the quote for 100 of the base.
+    for (mut params, sell_pips, buy_pips, buy_amounts) in [
+        (v4_params(), 625.0, 750.0, [100_000_000_000_000_000_000, -2_500_000]),
+        (inverted_v4_params(), 750.0, 625.0, [-2_500_000, 10_000_000_000]),
     ] {
-        venue
-            .submit(submit_req(
-                &instrument,
-                id,
-                side,
-                TimeInForce::Ioc,
-                0.026,
-                100.0,
-                false,
-            ))
+        params.protocol_fee = 125 | (250 << 12);
+        let (sell_fee, buy_fee) = (sell_pips / 1_000_000.0, buy_pips / 1_000_000.0);
+        let (decimals0, decimals1) = (params.base_decimals, params.quote_decimals);
+        let inverted = params.inverted;
+        let instrument = params.instrument.clone();
+        let pool_hash_hex = params.target.pool_key_hash_hex();
+        let mut venue = ClmmExecutionVenue::new(FakeTransport::default(), params).unwrap();
+        for (id, side, before_fee) in [
+            ("sell", Side::Sell, 0.026 / (1.0 - sell_fee)),
+            ("buy", Side::Buy, 0.026 * (1.0 - buy_fee)),
+        ] {
+            venue
+                .submit(submit_req(
+                    &instrument,
+                    id,
+                    side,
+                    TimeInForce::Ioc,
+                    0.026,
+                    100.0,
+                    false,
+                ))
+                .unwrap();
+            let args = &venue.transport().sent.last().unwrap().1[4..];
+            let limit = super::math::price_to_sqrt_price_x96_word(
+                before_fee, decimals0, decimals1, inverted,
+            )
             .unwrap();
-        let args = &venue.transport().sent.last().unwrap().1[4..];
-        let limit =
-            super::math::price_to_sqrt_price_x96_word(before_fee, 18, 6, false).unwrap();
-        assert_eq!(&args[7 * 32..8 * 32], limit, "{id}");
-    }
+            assert_eq!(&args[7 * 32..8 * 32], limit, "{instrument} {id}");
+        }
 
-    // The buy paid 2.5 USDC for 100 MON.
-    let buy_tx = venue.transport().sent[1].0.clone();
-    venue.transport_mut().push_receipt(ChainReceipt {
-        transaction_hash: buy_tx,
-        timestamp: 2_000,
-        success: true,
-        logs: vec![ChainLog {
-            address: address_hex(&EXECUTOR),
-            topics: vec![
-                event_topic_hex(SWAP_EXECUTED_SIG),
-                pool_hash_hex,
-                topic_u64(2),
-            ],
-            data: words_hex(&[
-                int_word(100_000_000_000_000_000_000),
-                int_word(-2_500_000),
-                uint_word(1),
-                int_word(0),
-            ]),
-            log_index: "0x0".to_owned(),
-            removed: false,
-        }],
-    });
-    let events = venue.poll();
-    let Some(OrderEvent::Filled {
-        price, fee_quote, ..
-    }) = events.last()
-    else {
-        panic!("expected a fill, got {events:?}");
-    };
-    assert!((*fee_quote - 2.5 * 750.0 / 1_000_000.0).abs() < 1e-9, "{fee_quote}");
-    assert!((*price - 0.025 * (1.0 - 750.0 / 1_000_000.0)).abs() < 1e-9, "{price}");
+        let buy_tx = venue.transport().sent[1].0.clone();
+        venue.transport_mut().push_receipt(ChainReceipt {
+            transaction_hash: buy_tx,
+            timestamp: 2_000,
+            success: true,
+            logs: vec![ChainLog {
+                address: address_hex(&EXECUTOR),
+                topics: vec![
+                    event_topic_hex(SWAP_EXECUTED_SIG),
+                    pool_hash_hex,
+                    topic_u64(2),
+                ],
+                data: words_hex(&[
+                    int_word(buy_amounts[0]),
+                    int_word(buy_amounts[1]),
+                    uint_word(1),
+                    int_word(0),
+                ]),
+                log_index: "0x0".to_owned(),
+                removed: false,
+            }],
+        });
+        let events = venue.poll();
+        let Some(OrderEvent::Filled {
+            price, fee_quote, ..
+        }) = events.last()
+        else {
+            panic!("expected a fill, got {events:?}");
+        };
+        assert!((*fee_quote - 2.5 * buy_fee).abs() < 1e-9, "{instrument} {fee_quote}");
+        assert!((*price - 0.025 * (1.0 - buy_fee)).abs() < 1e-9, "{instrument} {price}");
+    }
 }
 
 #[test]
