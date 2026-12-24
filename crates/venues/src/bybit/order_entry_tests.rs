@@ -49,6 +49,8 @@ struct FakeBybitState {
     rest_executions: Vec<Value>,
     /// `startTime` of the last `/v5/execution/list` call.
     executions_start_ms: Option<u64>,
+    /// Fail the next `/v5/execution/list` call.
+    fail_next_executions: bool,
     /// Exchange time at startup, before which recovery reads nothing.
     server_time_ms: Option<u64>,
     /// Scripted Trade WS next error code for `order.create` or `order.cancel`.
@@ -92,6 +94,7 @@ impl FakeBybitState {
             rest_orders: HashMap::new(),
             rest_executions: Vec::new(),
             executions_start_ms: None,
+            fail_next_executions: false,
             server_time_ms: None,
             next_create_error: None,
             next_cancel_error: None,
@@ -329,7 +332,11 @@ async fn handle_rest_conn(mut stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             ("GET", "/v5/execution/list") => {
                 st.executions_start_ms =
                     query_param(query, "startTime").and_then(|start| start.parse().ok());
-                json!({ "retCode": 0, "retMsg": "OK", "result": { "list": st.rest_executions } })
+                if std::mem::take(&mut st.fail_next_executions) {
+                    json!({ "retCode": 10016, "retMsg": "Internal error" })
+                } else {
+                    json!({ "retCode": 0, "retMsg": "OK", "result": { "list": st.rest_executions } })
+                }
             }
             ("POST", "/v5/order/cancel-all") => {
                 st.cancel_all_calls += 1;
@@ -1712,14 +1719,18 @@ fn wait_funding(venue: &mut WorkerVenue) -> FundingPayment {
 }
 
 /// With no order open, recovery still reads the funding settled since the
-/// last message of the lost stream.
+/// last message of the lost stream, and repeats a read that fails.
 #[test]
 fn recovery_counts_funding_settled_while_disconnected() {
     let server = FakeBybitServer::start(FakeBybitState {
         server_time_ms: Some(1),
         ..FakeBybitState::linear()
     });
-    let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
+    let limits = RecoveryLimits {
+        settle: Duration::from_secs(5),
+        ..fast_limits()
+    };
+    let (mut venue, _) = spawn_live_venue_with(server.config(), limits).unwrap();
     server.push_private(json!({
         "topic": "execution.linear",
         "data": [funding("funding-1", "0.01")]
@@ -1728,8 +1739,11 @@ fn recovery_counts_funding_settled_while_disconnected() {
 
     std::thread::sleep(Duration::from_millis(20));
     let connected_ms = super::signing::now_unix_ms();
-    server.state.lock().unwrap().rest_executions =
-        vec![funding("funding-2", "-0.02"), funding("funding-1", "0.01")];
+    {
+        let mut state = server.state.lock().unwrap();
+        state.rest_executions = vec![funding("funding-2", "-0.02"), funding("funding-1", "0.01")];
+        state.fail_next_executions = true;
+    }
     server.drop_trade_ws();
 
     assert_eq!(wait_funding(&mut venue).quote, 0.02);
@@ -1757,10 +1771,10 @@ fn liquidation_is_fatal_and_funding_is_counted_once() {
     );
     assert!(venue.poll().is_empty());
 
-    // BustTrade / liquidation is fatal.
+    // BustTrade / liquidation is fatal, but funding beside it is counted.
     server.push_private(json!({
         "topic": "execution.linear",
-        "data": [{
+        "data": [funding("funding-2", "0.03"), {
             "category": "linear",
             "symbol": "BTCUSDT",
             "execId": "liq-1",
@@ -1784,6 +1798,8 @@ fn liquidation_is_fatal_and_funding_is_counted_once() {
         venue.check_health().is_err(),
         "BustTrade liquidation must be fatal"
     );
+    let payments = venue.poll_funding();
+    assert_eq!(payments.iter().map(|payment| payment.quote).collect::<Vec<_>>(), [-0.03]);
 }
 
 #[test]

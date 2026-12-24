@@ -242,6 +242,8 @@ impl Session {
             }
             SessionEnd::Fatal { error, .. } => {
                 eprintln!("Bybit venue stopping: {error}");
+                // Funding in the message that failed still counts.
+                self.emit(Vec::new());
                 self.output.stop(error);
                 self.untimed.drain(&self.output);
                 self.cancel_all_sweep().await;
