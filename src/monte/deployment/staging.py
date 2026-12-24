@@ -228,8 +228,10 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
             f"{services_config.env_file} sets {key} to another root than {root}: "
             "set it to that, since it overrides the units' own"
         )
+        # systemd uses the last line that sets a key.
         checks.append(
-            f"if {become}grep -q '^{key}=' {env_file} && ! {become}grep -qx {expected} {env_file}; "
+            f"if {become}grep -q '^{key}=' {env_file} && "
+            f"[ \"$({become}grep '^{key}=' {env_file} | tail -n 1)\" != {expected} ]; "
             f"then echo {message} >&2; exit 1; fi"
         )
     if services_config.segment_compaction.enabled:
