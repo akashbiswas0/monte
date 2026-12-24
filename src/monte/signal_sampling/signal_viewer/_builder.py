@@ -123,6 +123,7 @@ def build_signal_viewer(
         if source_from_cloud or remote is not None:
             _prefetch_viewer_market_data(
                 [*instruments_from_spec(spec_payload), *viewer_instruments],
+                feed_settings=spec_payload.get("feed_settings", {}),
                 start=_sampling_prefetch_start(spec_payload),
                 end=spec_payload["end_ts"],
                 env=trace_env,

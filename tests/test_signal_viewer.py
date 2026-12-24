@@ -1944,6 +1944,39 @@ class SignalViewerTests(unittest.TestCase):
         self.assertEqual(fetched["start"], start - 10_000_000_000)
         self.assertEqual(fetched["segment_window_start"], start - 10_000_000_000)
 
+    def test_cloud_fetch_reads_the_archives_the_feed_settings_select(self) -> None:
+        start = 1_782_694_800_000_000_000
+        viewer = "monte.signal_sampling.signal_viewer"
+        with (
+            mock.patch(f"{viewer}._prefetch.prefetch_market_data") as fetch,
+            mock.patch(f"{viewer}._builder.build_viewer_trace", side_effect=RuntimeError("stop")),
+            self.assertRaisesRegex(RuntimeError, "stop"),
+        ):
+            build_signal_viewer(
+                ["KURU2.MONUSDC", "COINBASE.MONUSD", "BINANCE.MONUSDT"],
+                [Midpoint("COINBASE.MONUSD")],
+                start,
+                start + 60_000_000_000,
+                market_data_root="/data/market_data/tok",
+                feed_settings={
+                    "COINBASE.MONUSD": {"archive_source": "external"},
+                    "BINANCE.MONUSDT": {"archive_channel": "bbo"},
+                },
+                source_from_cloud=True,
+                colo="tok",
+                remote="hetzner:team-bucket",
+                open_browser=False,
+                block=False,
+            )
+        self.assertEqual(
+            {call.kwargs["channel"]: call.kwargs["instruments"] for call in fetch.call_args_list},
+            {
+                "default": ["KURU2.MONUSDC"],
+                "external_default": ["COINBASE.MONUSD"],
+                "bbo": ["BINANCE.MONUSDT"],
+            },
+        )
+
     def test_signal_viewer_validates_host_origin_and_sets_security_headers(
         self,
     ) -> None:
