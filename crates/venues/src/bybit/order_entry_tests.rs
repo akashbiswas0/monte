@@ -964,6 +964,18 @@ fn spot_buy_base_fee_and_reconnect_recovery_reconciles_balance() {
 }
 
 #[test]
+fn reconnect_recovery_accepts_a_large_spot_balance() {
+    let mut state = FakeBybitState::spot();
+    state.spot_base_balance = "100000000".to_owned();
+    let server = FakeBybitServer::start(state);
+    let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
+
+    server.push_trade(json!({ "retCode": 10019, "retMsg": "ws trade restarting" }));
+    std::thread::sleep(Duration::from_millis(200));
+    venue.check_health().expect("recovery should succeed");
+}
+
+#[test]
 fn unknown_fill_is_fatal_and_sweeps_open_orders() {
     let server = FakeBybitServer::start(FakeBybitState::linear());
     let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
