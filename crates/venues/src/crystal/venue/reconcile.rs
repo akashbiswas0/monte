@@ -239,6 +239,9 @@ pub(super) fn apply(
                 } else {
                     params.base(base).min(order.remaining)
                 };
+                if quantity <= 0.0 {
+                    return Err(error("Crystal IOC overfill"));
+                }
                 order.raw_size = left;
                 order.remaining -= quantity;
                 events.push(OrderEvent::Filled {
