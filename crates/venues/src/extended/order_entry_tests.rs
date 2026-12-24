@@ -66,6 +66,8 @@ struct FakeState {
     cancelled_external_ids: Vec<String>,
     mass_cancel_count: usize,
     dms_countdowns: Vec<u64>,
+    dms_armed_at: Vec<std::time::Instant>,
+    mass_cancel_delay: Duration,
     fail_dms: bool,
     fail_after_placement: bool,
     delayed_placement: bool,
@@ -174,6 +176,12 @@ impl FakeServer {
                                         }));
                                     }
                                     return;
+                                }
+                            }
+                            if path == "/api/v1/user/order/massCancel" {
+                                let delay = st.lock().unwrap().mass_cancel_delay;
+                                if !delay.is_zero() {
+                                    tokio::time::sleep(delay).await;
                                 }
                             }
                             let (code, resp_body) = handle_http(method, path, body_str, &st);
@@ -389,6 +397,9 @@ fn handle_http(method: &str, path: &str, body: &str, state: &Arc<Mutex<FakeState
             && let Ok(n) = v.parse::<u64>()
         {
             st.dms_countdowns.push(n);
+            if n != 0 {
+                st.dms_armed_at.push(std::time::Instant::now());
+            }
         }
         return (200, json!({"status": "OK"}).to_string());
     }
@@ -480,6 +491,31 @@ fn poll_events(venue: &mut crate::WorkerVenue, want: usize) -> Vec<OrderEvent> {
         std::thread::sleep(Duration::from_millis(15));
     }
     all
+}
+
+#[test]
+fn dead_man_switch_refreshes_through_a_full_countdown_of_queued_commands() {
+    let server = FakeServer::start(FakeState {
+        mass_cancel_delay: Duration::from_secs(1),
+        ..Default::default()
+    });
+    let (mut venue, _) = connect_extended_live_venue(server.config()).unwrap();
+    for i in 0..34 {
+        venue.cancel_all(vec![cancel_req(&format!("queued-{i}"), Side::Buy)]).unwrap();
+    }
+    let start = server.state.lock().unwrap().dms_armed_at[0];
+    while start.elapsed() < Duration::from_secs(31) {
+        std::thread::sleep(Duration::from_millis(100));
+        venue.check_health().unwrap();
+    }
+    let (completed, arms) = {
+        let state = server.state.lock().unwrap();
+        (state.mass_cancel_count, state.dms_armed_at.clone())
+    };
+    assert!((1..34).contains(&completed));
+    assert!(arms.len() >= 3, "switch arming count during continuous load: {}", arms.len());
+    assert!(arms.windows(2).all(|pair| pair[1] - pair[0] < Duration::from_secs(30)));
+    assert!(arms.last().unwrap().elapsed() < Duration::from_secs(30));
 }
 
 #[test]
@@ -779,7 +815,9 @@ fn cumulative_fills_allow_rounding_but_require_the_last_size_step() {
 
     for (status, qty) in [("PARTIALLY_FILLED", 22000.0), ("FILLED", 20000.7)] {
         let mut tracker = OrderTracker::new("BTC-USD".into(), 0.1);
-        let ext = tracker.register_submit(&submit_req("split", Side::Buy, 1.0, qty, true));
+        let ext = tracker
+            .register_submit(&submit_req("split", Side::Buy, 1.0, qty, true))
+            .unwrap();
         let order = serde_json::from_value(json!({
             "id": 1, "externalId": ext, "market": "BTC-USD",
             "status": status, "filledQty": "20000.7"
@@ -1199,9 +1237,15 @@ fn recover_late_trade(status: &str, reported: Option<&str>) {
         "id": 1, "externalId": ext, "market": "BTC-USD", "status": status, "filledQty": reported
     }]}}));
     if full {
-        assert!(matches!(poll_events(&mut venue, 1).as_slice(), [OrderEvent::Accepted { .. }]));
-    } else {
-        assert!(matches!(poll_events(&mut venue, 1).as_slice(), [OrderEvent::Expired { .. }]));
+        assert!(matches!(
+            poll_events(&mut venue, 1).as_slice(),
+            [OrderEvent::Accepted { .. }]
+        ));
+    } else if reported.is_none() {
+        assert!(matches!(
+            poll_events(&mut venue, 1).as_slice(),
+            [OrderEvent::Expired { .. }]
+        ));
     }
     {
         let mut st = server.state.lock().unwrap();
@@ -1220,12 +1264,21 @@ fn recover_late_trade(status: &str, reported: Option<&str>) {
         st.positions.push(json!({"market": "BTC-USD", "side": "LONG", "size": "0.001"}));
     }
     server.close_ws();
-    assert!(matches!(poll_events(&mut venue, 1).as_slice(), [
-        OrderEvent::Filled { fill_id, left_book, fee_quote: 0.01, .. }
-    ] if fill_id == "777" && *left_book == full));
+    let deferred = !full && reported.is_some();
+    let events = poll_events(&mut venue, if deferred { 2 } else { 1 });
+    assert!(
+        matches!(&events[0], OrderEvent::Filled { fill_id, left_book, fee_quote: 0.01, .. }
+        if fill_id == "777" && *left_book == full)
+    );
+    if deferred {
+        assert!(matches!(events[1], OrderEvent::Expired { .. }));
+    }
     while server.state.lock().unwrap().dms_countdowns.len() < 2 {
         venue.check_health().unwrap();
-        assert!(std::time::Instant::now() < deadline, "did not re-arm after {status}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "did not re-arm after {status}"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(venue.poll().is_empty());
@@ -1776,15 +1829,22 @@ fn conflicting_reports(accepted: &str, rejected: &str, reverse: bool) {
 fn conflicting_live_trade_cannot_rebind_a_venue_id_or_consume_the_trade_id() {
     use super::orders::OrderTracker;
     let mut tracker = OrderTracker::new("BTC-USD".into(), 0.001);
-    let a = tracker.register_submit(&submit_req("a", Side::Buy, 46700.0, 0.002, true));
-    tracker.register_submit(&submit_req("b", Side::Buy, 46700.0, 0.002, true));
+    let a = tracker
+        .register_submit(&submit_req("a", Side::Buy, 46700.0, 0.002, true))
+        .unwrap();
+    tracker
+        .register_submit(&submit_req("b", Side::Buy, 46700.0, 0.002, true))
+        .unwrap();
     tracker.record_venue_id(&"a".into(), 1);
     tracker.record_venue_id(&"b".into(), 2);
-    let trade = |external: Option<&str>, side: &str| serde_json::from_value(json!({
-        "id": 777, "market": "BTC-USD", "orderId": 2, "externalOrderId": external,
-        "side": side, "price": "46700", "qty": "0.001", "fee": "0.0",
-        "tradeType": "TRADE", "createdTime": 1700000001000u64, "isTaker": false
-    })).unwrap();
+    let trade = |external: Option<&str>, side: &str| {
+        serde_json::from_value(json!({
+            "id": 777, "market": "BTC-USD", "orderId": 2, "externalOrderId": external,
+            "side": side, "price": "46700", "qty": "0.001", "fee": "0.0",
+            "tradeType": "TRADE", "createdTime": 1700000001000u64, "isTaker": false
+        }))
+        .unwrap()
+    };
     assert!(tracker.on_trade_update(&trade(Some(&a), "BUY"), 1).is_err());
     assert!(tracker.on_trade_update(&trade(None, "SELL"), 1).is_err());
     assert_eq!(tracker.filled_net_qty, 0.0);
@@ -1860,10 +1920,15 @@ fn interrupted_open_read_retains_acceptance_across_socket_loss() {
 fn cumulative_fill_above_terminal_total_is_invalid_in_either_order() {
     for reverse in [false, true] {
         let mut tracker = super::orders::OrderTracker::new("BTC-USD".into(), 0.1);
-        let ext = tracker.register_submit(&submit_req("a", Side::Buy, 1.0, 2.0, true));
-        let row = |status: &str, qty: &str| serde_json::from_value(json!({
-            "id": 1, "externalId": ext, "market": "BTC-USD", "status": status, "filledQty": qty
-        })).unwrap();
+        let ext = tracker
+            .register_submit(&submit_req("a", Side::Buy, 1.0, 2.0, true))
+            .unwrap();
+        let row = |status: &str, qty: &str| {
+            serde_json::from_value(json!({
+                "id": 1, "externalId": ext, "market": "BTC-USD", "status": status, "filledQty": qty
+            }))
+            .unwrap()
+        };
         let mut rows = [row("CANCELLED", "0"), row("PARTIALLY_FILLED", "0.1")];
         if reverse {
             rows.reverse();
@@ -1878,7 +1943,7 @@ fn rejection_before_reconnect_rules_out_later_fill_reports() {
     for status in ["REST", "REJECTED", "CANCELLED"] {
         let mut tracker = super::orders::OrderTracker::new("BTC-USD".into(), 0.1);
         let req = submit_req("a", Side::Buy, 1.0, 2.0, true);
-        let ext = tracker.register_submit(&req);
+        let ext = tracker.register_submit(&req).unwrap();
         if status == "REST" {
             tracker.mark_rejected(&req.internal_order_id).unwrap();
         } else {
@@ -1894,4 +1959,121 @@ fn rejection_before_reconnect_rules_out_later_fill_reports() {
         let err = tracker.remember_reports(vec![late]).unwrap_err();
         assert!(err.to_string().contains("inconsistent terminal quantity"), "{err}");
     }
+}
+
+#[test]
+fn generated_recovery_history() {
+    use super::account::{RecoveryUpdates, Snapshot};
+    use super::orders::{OrderTracker, recovery::Recovery};
+    use crate::recovery::{Reply, Step};
+    for schedule in crate::recovery::generated::schedules() {
+        let mut tracker = OrderTracker::new("BTC-USD".into(), 0.1);
+        let external = tracker
+            .register_submit(&submit_req("a", Side::Buy, 1., 1., true))
+            .unwrap();
+        let (output, rx) = crate::worker::WorkerOutput::capture_events();
+        let mut rec = Recovery::start(
+            &tracker,
+            0.,
+            tokio::time::Instant::now() + Duration::from_secs(30),
+        )
+        .unwrap();
+        rec.reply(Reply::Connected, &mut tracker, &output).unwrap();
+        schedule.replay("a", 0.1, false, |page| {
+            page.interrupt(&mut rec.episode);
+            let trades = page
+                .trades()
+                .map(|id| {
+                    serde_json::from_value(json!({
+                        "id": id, "market": "BTC-USD", "orderId": 77,
+                        "externalOrderId": external, "side": "BUY", "price": "1",
+                        "qty": "0.1", "fee": "0", "tradeType": "TRADE",
+                        "createdTime": 100 + id, "isTaker": false
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            let orders = page
+                .cancellations()
+                .map(|_| {
+                    serde_json::from_value(json!({
+                        "id": 77, "market": "BTC-USD", "externalId": external,
+                        "status": "CANCELLED", "filledQty": "0.2"
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            rec.reconcile(
+                &mut tracker,
+                Snapshot {
+                    open: vec![],
+                    trades,
+                },
+                &mut RecoveryUpdates {
+                    orders,
+                    trades: vec![],
+                },
+                &output,
+            )
+            .unwrap();
+            (
+                rx.try_iter().map(|e| e.event).collect(),
+                rec.episode.step == Some(Step::Position),
+            )
+        });
+        rec.position(0.2, &mut tracker, &output).unwrap();
+        rec.reply(Reply::Armed, &mut tracker, &output).unwrap();
+        rec.reply(Reply::Drained, &mut tracker, &output).unwrap();
+        assert!(rx.try_recv().is_err());
+        assert_eq!(rec.episode.step, None);
+    }
+}
+
+#[test]
+fn reconnect_during_open_read_preserves_the_reported_fill() {
+    use super::account::{RecoveryUpdates, Snapshot};
+    use super::orders::{OrderTracker, recovery::Recovery};
+    use crate::recovery::{Reply, Step};
+    let mut tracker = OrderTracker::new("BTC-USD".into(), 0.1);
+    let external = tracker
+        .register_submit(&submit_req("a", Side::Buy, 1., 1., true))
+        .unwrap();
+    let (output, rx) = crate::worker::WorkerOutput::capture_events();
+    let mut rec = Recovery::start(
+        &tracker,
+        0.,
+        tokio::time::Instant::now() + Duration::from_secs(30),
+    )
+    .unwrap();
+    rec.reply(Reply::Connected, &mut tracker, &output).unwrap();
+    let row = |qty: &str| {
+        serde_json::from_value(json!({
+        "id":77,"market":"BTC-USD","externalId":external,"status":"PARTIALLY_FILLED","filledQty":qty
+    })).unwrap()
+    };
+    tracker.remember_open(vec![row("0.2")]).unwrap();
+    rec.episode.lost().unwrap();
+    rec.reply(Reply::Connected, &mut tracker, &output).unwrap();
+    let open = tracker.remember_open(vec![row("0.1")]).unwrap();
+    let trade = serde_json::from_value(json!({
+        "id":1,"market":"BTC-USD","orderId":77,"side":"BUY","price":"1",
+        "qty":"0.1","fee":"0","tradeType":"TRADE","createdTime":100,"isTaker":false
+    }))
+    .unwrap();
+    rec.reconcile(
+        &mut tracker,
+        Snapshot {
+            open,
+            trades: vec![trade],
+        },
+        &mut RecoveryUpdates {
+            orders: vec![],
+            trades: vec![],
+        },
+        &output,
+    )
+    .unwrap();
+    assert_eq!(rx.try_iter().count(), 2);
+    assert_eq!(rec.episode.step, Some(Step::Read));
+    assert!(tracker.needs_fill_replay());
 }

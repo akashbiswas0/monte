@@ -437,7 +437,18 @@ impl SessionState {
         output: &WorkerOutput,
     ) -> Option<SessionEnd> {
         let parent_id = req.cancel.internal_order_id.clone();
-        let (child_ext, parent_ext) = self.tracker.register_replace(&req);
+        let (child_ext, parent_ext) = match self.tracker.register_replace(&req) {
+            Ok(ids) => ids,
+            Err(reason) => {
+                self.untimed.not_sent(output, &req.submit.internal_order_id);
+                return self.emit_submit_reject(
+                    req.submit.internal_order_id,
+                    reason,
+                    Some(&parent_id),
+                    output,
+                );
+            }
+        };
         let Some(parent_ext) = parent_ext else {
             let child_id = req.submit.internal_order_id.clone();
             if let Err(err) = self.tracker.mark_rejected(&child_id) {
@@ -501,7 +512,13 @@ impl SessionState {
         let is_replace = replace_info.is_some();
         let (parent_id, cancel_ext_id, ext_id) = match replace_info {
             Some((pid, pext, cext)) => (Some(pid), Some(pext), cext),
-            None => (None, None, self.tracker.register_submit(&req)),
+            None => match self.tracker.register_submit(&req) {
+                Ok(id) => (None, None, id),
+                Err(reason) => {
+                    self.untimed.not_sent(output, &req.internal_order_id);
+                    return self.emit_submit_reject(req.internal_order_id, reason, None, output);
+                }
+            },
         };
         let id = req.internal_order_id.clone();
 
@@ -945,6 +962,13 @@ async fn run_session(
     loop {
         tokio::select! {
             biased;
+            // Refresh before draining more commands so a busy queue cannot
+            // let the venue-side countdown expire.
+            _ = dms_tick.tick() => {
+                if let Err(err) = state.rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await {
+                    return fatal(ExecutionError::new(format!("Extended switch refresh failed: {err}")));
+                }
+            }
             cmd = rx.recv() => {
                 match cmd {
                     Some(cmd) => {
@@ -990,11 +1014,6 @@ async fn run_session(
                 }
                 if let Err(err) = ws.send(Message::Ping(Vec::new().into())).await {
                     return disconnected(format!("Extended account WS ping failed: {err}"));
-                }
-            }
-            _ = dms_tick.tick() => {
-                if let Err(err) = state.rest.set_deadmanswitch(DMS_COUNTDOWN_SECS).await {
-                    return fatal(ExecutionError::new(format!("Extended switch refresh failed: {err}")));
                 }
             }
         }

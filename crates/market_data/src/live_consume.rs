@@ -802,7 +802,30 @@ pub fn market_data_subject_for_instrument(instrument: &InstrumentId, channel: &s
 }
 
 pub fn parse_market_data_envelope(payload: &[u8]) -> Result<Option<ParsedEnvelope>> {
-    let Some(mut envelope) = parse_venue_envelope(payload)? else {
+    scale_envelope(parse_venue_envelope(payload)?)
+}
+
+/// A validated single Binance recorder image for feed health checks only.
+/// Contains one level per side. If the filter keeps this packet, decode the
+/// original payload with parse_market_data_envelope before applying it.
+pub fn recorder_image_preview(payload: &[u8]) -> Option<ParsedEnvelope> {
+    if payload.len() < 32 * 1024 {
+        return None;
+    }
+    let wire = canonical::preview(payload)?;
+    if wire.exchange.as_deref() != Some("BINANCE") || wire.received_ts_ns.is_none() {
+        return None;
+    }
+    let envelope = scale_envelope(venue_envelope(wire).ok()?).ok()??;
+    let packet = envelope.packet.as_ref()?;
+    (packet.instrument() == &envelope.meta.instrument
+        && packet.updates().len() == 1
+        && packet.updates()[0].is_recorder_book_snapshot())
+    .then_some(envelope)
+}
+
+fn scale_envelope(parsed: Option<ParsedEnvelope>) -> Result<Option<ParsedEnvelope>> {
+    let Some(mut envelope) = parsed else {
         return Ok(None);
     };
     if let Some(packet) = envelope.packet.take() {
@@ -978,6 +1001,8 @@ fn decode_wire_update_list(
     venue_ts_ns: Option<Timestamp>,
 ) -> Result<Vec<MarketDataUpdate>> {
     let source = SourceExchange::from_instrument(instrument);
+    let lighter = source == SourceExchange::Lighter;
+    let mut batch_start = 0;
     let seq_gated = source.trades_lead_the_book_by_sequence();
     let onchain = source.is_onchain();
     let mut parsed_updates = Vec::with_capacity(updates.len());
@@ -1080,6 +1105,12 @@ fn decode_wire_update_list(
                 update.set_timestamp(timestamp_ns);
             }
         }
+        // RowBoundary and status markers disappear during normalization.
+        // Finish their preceding message before losing that boundary.
+        if lighter && normalized.is_empty() {
+            order_lighter_trades(&mut parsed_updates[batch_start..]);
+            batch_start = parsed_updates.len();
+        }
         parsed_updates.extend(normalized);
     }
     flush_pending_book_updates(
@@ -1089,7 +1120,19 @@ fn decode_wire_update_list(
         timestamp_ns,
         seq_gated.then_some((envelope_source_sequence, venue_ts_ns)),
     );
+    if lighter {
+        order_lighter_trades(&mut parsed_updates[batch_start..]);
+    }
     Ok(parsed_updates)
+}
+
+fn order_lighter_trades(updates: &mut [MarketDataUpdate]) {
+    crate::level_events::order_lighter_trades(updates, |update| match &update.payload {
+        monte_feed::MarketDataUpdatePayload::PublicTrade(
+            monte_feed::PublicTradeUpdate::Lighter(trade),
+        ) => trade.trade_id,
+        _ => None,
+    });
 }
 
 fn flat_levels(levels: Vec<FlatLevel>) -> Vec<FeedBookLevel> {

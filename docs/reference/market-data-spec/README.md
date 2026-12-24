@@ -138,7 +138,7 @@ nanoseconds:
 | **Extended** — trades (`trades`) | `receivedTimestampNs` | Trade `T` (ms) | Envelope `ts` (ms) |
 | **Gate** — book (`obu`) | `receivedTimestampNs` | `result.t_us` (μs, falls back to `result.t` ms / envelope `time_us`; minute images use write time) | Envelope `time_us` (μs, falls back to `time_ms` / `time`; `null` on minute images) |
 | **Gate** — trades (`trades`) | `receivedTimestampNs` | `result.create_time_us` (μs, falls back to `create_time_ms` / `create_time` / envelope `time_us`) | Envelope `time_us` (μs, falls back to `time_ms` / `time`) |
-| **Perpetuals** — [funding](../../operations/data-backfill/README.md#perpetual-funding) | Strategy simulation uses the settlement clock | Exchange settlement time in ns. Gate and Lighter report seconds, Kalshi and QFEX use RFC 3339 (`funding_time` and hourly `windowStart`), others report ms | — |
+| **Perpetuals** — [funding](../../operations/data-backfill/README.md#perpetual-funding) | Strategy simulation uses the settlement clock | Exchange settlement time in ns. Gate, HelloTrade and Lighter report seconds, Kalshi and QFEX use RFC 3339 (`funding_time` and hourly `windowStart`), others report ms | — |
 | **Hyperliquid** — book (`l2` -> `L2Book`, `bbo`; legacy `l2Book`) & trades | `receivedTimestampNs` | Server `time` | — (not archived separately) |
 | **Kraken** — book & trades | `receivedTimestampNs` | Message `timestamp` (minute images use write time) | — (not archived separately) |
 | **Kraken Futures** — book & trades | `receivedTimestampNs` | RFC 3339 `timestamp` (minute images use write time) | — |
@@ -148,6 +148,7 @@ nanoseconds:
 | **Lighter** — trades (`trade`) | `receivedTimestampNs` | `transaction_time` (μs) | — (not archived separately) |
 | **OKX** — book & trades | `receivedTimestampNs` | `ts` (ms) | — (not archived separately) |
 | **PENDLELOB** — book (`order-book`) & trades (`OrderFilledV2`) | `receivedTimestampNs` | `timestampNs` stores block time for fills and receive time for snapshots | None |
+| **PHOENIX** — book (`l2_book` / `l2Book`) & trades (`trades`) | `receivedTimestampNs` (local receive time live; synthetic slot clock in historical backfills) | `timestamp_s` (Solana slot timestamp, s → ns); live `l2Book` frames carry the API server's broadcast time in whole seconds instead | — (not archived separately) |
 | **Polymarket** — book (`book`, `price_change`) | `receivedTimestampNs` | `timestamp` (ms; minute images use write time) | — (not archived separately) |
 | **Polymarket** — trades (`last_trade_price`) | `receivedTimestampNs` | `timestamp` (ms) | — (not archived separately) |
 | **Ondo Perps** — book and trades | `receivedTimestampNs` | Row `time` (RFC3339 ns) | Frame `timestamp` (RFC3339 ns) |

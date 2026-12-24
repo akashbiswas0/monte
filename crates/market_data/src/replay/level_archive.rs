@@ -147,7 +147,15 @@ where
         None => &mut transient,
     };
     let start_ns = if archive.seeds_from_snapshot && !continuing {
-        newest_snapshot_ns(partition_root, segments, start_ns)?.unwrap_or(start_ns)
+        let seed = if SourceExchange::from_instrument(instrument) == SourceExchange::Phoenix {
+            match super::phoenix::opening_asset(partition_root, start_ns, end_ns)? {
+                Some(asset) => newest_snapshot_ns(partition_root, segments, start_ns, Some(asset))?,
+                None => None,
+            }
+        } else {
+            newest_snapshot_ns(partition_root, segments, start_ns, None)?
+        };
+        seed.unwrap_or(start_ns)
     } else {
         start_ns
     };
@@ -172,6 +180,7 @@ where
     #[cfg(feature = "profiling")]
     record_replay_avro_read(profile.as_deref_mut(), avro_start, events.len());
 
+    order_lighter_trades(instrument, &mut events);
     collect_packets(
         events,
         |event| event.timestamp_ns,
@@ -191,6 +200,7 @@ pub(super) fn replay_archive_file(
     let mut segments = Segments::transient();
     let mut events = Vec::new();
     read_events(archive, segments.rows(path)?, 0, i64::MAX, &mut events);
+    order_lighter_trades(instrument, &mut events);
     let mut updates = Vec::new();
     for event in events {
         updates.extend(event.into_updates(instrument.clone())?);
@@ -204,6 +214,7 @@ fn newest_snapshot_ns(
     partition_root: &Path,
     segments: &mut Segments,
     start_ns: i64,
+    phoenix_asset: Option<u32>,
 ) -> Result<Option<i64>> {
     let earliest_ns = start_ns.saturating_sub(SEED_LOOKBACK_NS);
     // Read back from the newest segment and stop at the first that holds a
@@ -218,6 +229,11 @@ fn newest_snapshot_ns(
         .iter()
         .rev()
     {
+        if let Some(asset) = phoenix_asset
+            && super::phoenix::definition(path)?.asset_id != asset
+        {
+            continue;
+        }
         let newest = segments
             .rows_with::<ArchivedRecord, _>(
                 path,
@@ -249,8 +265,10 @@ pub(crate) struct LevelEvent {
     pub(crate) kind: LevelEventKind,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LevelTradeExtra {
+    batch_start: bool,
+    trade_type: Option<ArchivedTradeType>,
     pub(crate) taker_order_id: Option<u128>,
     pub(crate) maker_order_id: Option<u128>,
     pub(crate) block_trade: Option<bool>,
@@ -418,6 +436,8 @@ impl LevelEvent {
                         count: extra.count,
                     }),
                     SourceExchange::Lighter => PublicTradeUpdate::Lighter(LighterTradeUpdate {
+                        trade_id: self.source_sequence,
+                        trade_type: extra.trade_type.map(ArchivedTradeType::into_string),
                         trade_update,
                         tx_hash: extra.tx_hash,
                         is_maker_ask: extra.is_maker_ask,
@@ -474,6 +494,8 @@ pub(super) enum ArchivedPayload {
         size: f64,
         #[serde(rename = "tradeId", default)]
         trade_id_core_seq: Option<ArchivedAtlasCoreSeq>,
+        #[serde(rename = "batchStart", default)]
+        batch_start: bool,
         /// The venue's own trade type, which only
         /// [`LevelArchive::book_trade_type`] gives a meaning.
         #[serde(rename = "tradeType", default)]
@@ -532,35 +554,46 @@ impl<'de> Deserialize<'de> for ArchivedAtlasCoreSeq {
     }
 }
 
-/// How much of an archived `tradeType` is held inline. Every value a venue
-/// sends is far shorter; a longer one cannot equal a venue's own value, and
-/// [`ArchivedTradeType::matches`] says so from the length alone.
 const TRADE_TYPE_BYTES: usize = 24;
 
-/// An archived `tradeType`, held inline so that reading one allocates
-/// nothing.
-#[derive(Clone, Copy)]
-pub(super) struct ArchivedTradeType {
-    len: usize,
-    bytes: [u8; TRADE_TYPE_BYTES],
+/// Keep common trade types inline through replay. Lighter exposes the original
+/// value, so even an unfamiliar, longer type must survive decoding intact.
+#[derive(Clone, Debug)]
+pub(super) enum ArchivedTradeType {
+    Inline {
+        len: u8,
+        bytes: [u8; TRADE_TYPE_BYTES],
+    },
+    Heap(String),
 }
 
 impl ArchivedTradeType {
     #[inline]
     pub(super) fn from_str_inline(value: &str) -> Self {
+        if value.len() > TRADE_TYPE_BYTES {
+            return Self::Heap(value.to_owned());
+        }
         let mut bytes = [0; TRADE_TYPE_BYTES];
-        let kept = value.len().min(TRADE_TYPE_BYTES);
-        bytes[..kept].copy_from_slice(&value.as_bytes()[..kept]);
-        Self {
-            len: value.len(),
+        bytes[..value.len()].copy_from_slice(value.as_bytes());
+        Self::Inline {
+            len: value.len() as u8,
             bytes,
         }
     }
 
     pub(super) fn matches(&self, expected: &str) -> bool {
-        self.len == expected.len()
-            && self.len <= TRADE_TYPE_BYTES
-            && self.bytes[..self.len] == *expected.as_bytes()
+        match self {
+            Self::Inline { len, bytes } => &bytes[..usize::from(*len)] == expected.as_bytes(),
+            Self::Heap(value) => value == expected,
+        }
+    }
+
+    fn into_string(self) -> String {
+        match self {
+            Self::Inline { len, bytes } => String::from_utf8(bytes[..usize::from(len)].to_vec())
+                .expect("inline trade type was copied from a complete UTF-8 string"),
+            Self::Heap(value) => value,
+        }
     }
 }
 
@@ -649,6 +682,23 @@ pub(super) struct ArchivedLevelChange {
     pub(super) size: f64,
 }
 
+fn order_lighter_trades(instrument: &InstrumentId, events: &mut [LevelEvent]) {
+    if SourceExchange::from_instrument(instrument) != SourceExchange::Lighter {
+        return;
+    }
+    // Older segments have no message markers. Adjacent trades at one receive
+    // time are the smallest identifiable group in those recordings.
+    for batch in events.chunk_by_mut(|a, b| {
+        a.timestamp_ns == b.timestamp_ns
+            && !matches!(&b.kind, LevelEventKind::Trade { extra, .. } if extra.batch_start)
+    }) {
+        crate::level_events::order_lighter_trades(batch, |event| match event.kind {
+            LevelEventKind::Trade { .. } => event.source_sequence,
+            _ => None,
+        });
+    }
+}
+
 fn read_events(
     archive: &LevelArchive,
     records: &[ArchivedRecord],
@@ -707,6 +757,7 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
             price,
             size,
             trade_id_core_seq: _,
+            batch_start,
             trade_type,
             taker_order_id,
             maker_order_id,
@@ -724,10 +775,14 @@ fn event_kind(archive: &LevelArchive, payload: &ArchivedPayload) -> LevelEventKi
             price: *price,
             size: *size,
             book_trade: match archive.book_trade_type {
-                Some(expected) => trade_type.is_none_or(|kind| kind.matches(expected)),
+                Some(expected) => trade_type
+                    .as_ref()
+                    .is_none_or(|kind| kind.matches(expected)),
                 None => true,
             },
             extra: LevelTradeExtra {
+                batch_start: *batch_start,
+                trade_type: trade_type.clone(),
                 taker_order_id: taker_order_id.and_then(|v| v.0),
                 maker_order_id: maker_order_id.and_then(|v| v.0),
                 block_trade: *block_trade,
