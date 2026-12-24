@@ -6,7 +6,7 @@ use super::Category;
 use crate::worker::WorkerVenue;
 use monte_core::{ActorId, InstrumentId, InternalOrderId, OrderType, Side, TimeInForce};
 use monte_execution::{
-    CancelOrderRequest, ExecutionVenue, FillLiquidity, OrderEvent, RejectReason,
+    CancelOrderRequest, ExecutionVenue, FillLiquidity, FundingPayment, OrderEvent, RejectReason,
     ReplaceOrderRequest, SubmitOrderRequest,
 };
 use futures_util::{SinkExt, StreamExt};
@@ -47,6 +47,10 @@ struct FakeBybitState {
     rest_orders: HashMap<String, Value>,
     /// Scripted executions for recovery `/v5/execution/list`.
     rest_executions: Vec<Value>,
+    /// `startTime` of the last `/v5/execution/list` call.
+    executions_start_ms: Option<u64>,
+    /// Exchange time at startup, before which recovery reads nothing.
+    server_time_ms: Option<u64>,
     /// Scripted Trade WS next error code for `order.create` or `order.cancel`.
     next_create_error: Option<(i64, String)>,
     next_cancel_error: Option<(i64, String)>,
@@ -87,6 +91,8 @@ impl FakeBybitState {
             set_leverage_calls: Vec::new(),
             rest_orders: HashMap::new(),
             rest_executions: Vec::new(),
+            executions_start_ms: None,
+            server_time_ms: None,
             next_create_error: None,
             next_cancel_error: None,
             auto_accept: true,
@@ -243,7 +249,8 @@ async fn handle_rest_conn(mut stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
             ("GET", "/v5/user/query-api") => json!({
                 "retCode": 0,
                 "retMsg": "OK",
-                "result": { "userID": 424242 }
+                "result": { "userID": 424242 },
+                "time": st.server_time_ms
             }),
             ("GET", "/v5/market/instruments-info") => {
                 let item = match st.category {
@@ -320,6 +327,8 @@ async fn handle_rest_conn(mut stream: tokio::net::TcpStream, state: Arc<Mutex<Fa
                 json!({ "retCode": 0, "retMsg": "OK", "result": { "list": list } })
             }
             ("GET", "/v5/execution/list") => {
+                st.executions_start_ms =
+                    query_param(query, "startTime").and_then(|start| start.parse().ok());
                 json!({ "retCode": 0, "retMsg": "OK", "result": { "list": st.rest_executions } })
             }
             ("POST", "/v5/order/cancel-all") => {
@@ -1669,32 +1678,83 @@ fn startup_refuses_hedge_mode_and_cross_category_resting_orders() {
     assert!(err.message().contains("spot"), "{}", err.message());
 }
 
+/// A linear funding execution. A positive `fee` is funding we pay.
+fn funding(exec_id: &str, fee: &str) -> Value {
+    json!({
+        "category": "linear",
+        "symbol": "BTCUSDT",
+        "execId": exec_id,
+        "orderId": "",
+        "orderLinkId": "",
+        "side": "Buy",
+        "execPrice": "80000.0",
+        "execQty": "0.001",
+        "execFee": fee,
+        "feeCurrency": "USDT",
+        "isMaker": false,
+        "execType": "Funding",
+        "execTime": "1795000000300"
+    })
+}
+
+fn wait_funding(venue: &mut WorkerVenue) -> FundingPayment {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        venue.check_health().unwrap();
+        let mut payments = venue.poll_funding();
+        if let Some(payment) = payments.pop() {
+            assert!(payments.is_empty(), "counted twice: {payments:?}");
+            return payment;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("no funding reported");
+}
+
+/// With no order open, recovery still reads the funding settled since the
+/// last message of the lost stream.
 #[test]
-fn liquidation_is_fatal_and_funding_execution_is_ignored() {
+fn recovery_counts_funding_settled_while_disconnected() {
+    let server = FakeBybitServer::start(FakeBybitState {
+        server_time_ms: Some(1),
+        ..FakeBybitState::linear()
+    });
+    let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
+    server.push_private(json!({
+        "topic": "execution.linear",
+        "data": [funding("funding-1", "0.01")]
+    }));
+    assert_eq!(wait_funding(&mut venue).quote, -0.01);
+
+    std::thread::sleep(Duration::from_millis(20));
+    let connected_ms = super::signing::now_unix_ms();
+    server.state.lock().unwrap().rest_executions =
+        vec![funding("funding-2", "-0.02"), funding("funding-1", "0.01")];
+    server.drop_trade_ws();
+
+    assert_eq!(wait_funding(&mut venue).quote, 0.02);
+    let start_ms = server.state.lock().unwrap().executions_start_ms.unwrap();
+    assert!(start_ms + 5_000 <= connected_ms, "{start_ms} {connected_ms}");
+}
+
+#[test]
+fn liquidation_is_fatal_and_funding_is_counted_once() {
     let server = FakeBybitServer::start(FakeBybitState::linear());
     let (mut venue, _) = spawn_live_venue_with(server.config(), fast_limits()).unwrap();
 
-    // Funding execution is ignored cleanly.
+    // Bybit repeats an execution; one without an amount is not counted.
     server.push_private(json!({
         "topic": "execution.linear",
-        "data": [{
-            "category": "linear",
-            "symbol": "BTCUSDT",
-            "execId": "funding-1",
-            "orderId": "",
-            "orderLinkId": "",
-            "side": "Buy",
-            "execPrice": "80000.0",
-            "execQty": "0.001",
-            "execFee": "0.01",
-            "feeCurrency": "USDT",
-            "isMaker": false,
-            "execType": "Funding",
-            "execTime": "1795000000300"
-        }]
+        "data": [funding("funding-0", ""), funding("funding-1", "0.01"), funding("funding-1", "0.01")]
     }));
-    std::thread::sleep(Duration::from_millis(100));
-    venue.check_health().expect("Funding execution must be ignored");
+    assert_eq!(
+        wait_funding(&mut venue),
+        FundingPayment {
+            instrument: InstrumentId::from("BYBIT.BTCUSDTP"),
+            quote: -0.01,
+            timestamp: 1_795_000_000_300_000_000,
+        }
+    );
     assert!(venue.poll().is_empty());
 
     // BustTrade / liquidation is fatal.

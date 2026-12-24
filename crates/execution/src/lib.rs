@@ -30,8 +30,8 @@ pub use request::{
     ReplaceOrderRequest, SubmitOrderRequest, split_replaces,
 };
 pub use venue::{
-    ExecutionVenue, Gateway, RecordingExecutionVenue, TimedActionLifecycle, TimedOrderEvent,
-    VenueTime,
+    ExecutionVenue, FundingPayment, Gateway, RecordingExecutionVenue, TimedActionLifecycle,
+    TimedOrderEvent, VenueTime,
 };
 
 #[cfg(test)]
