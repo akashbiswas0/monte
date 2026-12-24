@@ -15,6 +15,10 @@ test('families normalize quote currencies and wrapped assets', () => {
   }
 });
 
+test('an old product link names no venue and keeps AUSD as the quote', () => {
+  for (const product of ['MONAUSD', 'MONAUSDP', 'MONUSDC']) assert.equal(context.instrumentFamily(product), 'MON');
+});
+
 test('pool families drop the fee or tick spacing suffix', () => {
   for (const [instrument, family] of [['UNIV4.143.MONUSDC_500', 'MON'], ['UNIV3.143.WETHUSDC_500', 'ETH'], ['SLIPSTREAM.8453.ETHUSDC_100', 'ETH']]) {
     assert.equal(parts(instrument).family, family);
