@@ -292,8 +292,12 @@ impl Rest {
             let mut body = Map::new();
             body.insert("cl_ord_id".to_owned(), json!(cl_ord_id));
             let result = self.post_private(path, body).await?;
-            if let Some((txid, entry)) = result[list].as_object().and_then(|map| map.iter().next())
-            {
+            let found = result[list].as_object().and_then(|orders| {
+                orders
+                    .iter()
+                    .find(|(_, entry)| entry["cl_ord_id"].as_str() == Some(cl_ord_id))
+            });
+            if let Some((txid, entry)) = found {
                 return Ok(Some((txid.clone(), parse_rest_order(entry)?)));
             }
         }

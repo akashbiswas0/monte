@@ -293,20 +293,19 @@ fn handle_http(req: &str, state: &Arc<Mutex<FakeState>>) -> (&'static str, Strin
                 .to_string(),
             )
         }
-        "/0/private/OpenOrders" => {
-            let parsed: Value = serde_json::from_str(body).unwrap_or_default();
-            let mut open = st.open_orders.clone();
-            if let Some(cid) = parsed["cl_ord_id"].as_str() {
-                open.retain(|_, order| order["cl_ord_id"].as_str() == Some(cid));
-            }
-            ("200 OK", json!({"error": [], "result": {"open": open}}).to_string())
-        }
-        "/0/private/ClosedOrders" => {
-            let parsed: Value = serde_json::from_str(body).unwrap_or_default();
-            let mut closed = st.queried_orders.clone();
-            closed.retain(|_, order| order["cl_ord_id"] == parsed["cl_ord_id"]);
-            ("200 OK", json!({"error": [], "result": {"closed": closed}}).to_string())
-        }
+        "/0/private/OpenOrders" => (
+            "200 OK",
+            json!({
+                "error": [],
+                "result": { "open": st.open_orders }
+            })
+            .to_string(),
+        ),
+        // Not filtered, so a lookup has to check the client ID itself.
+        "/0/private/ClosedOrders" => (
+            "200 OK",
+            json!({"error": [], "result": {"closed": st.queried_orders}}).to_string(),
+        ),
         "/0/private/CancelOrder" => {
             let parsed: Value = serde_json::from_str(body).unwrap_or_default();
             if let Some(txid) = parsed["txid"].as_str() {
@@ -802,6 +801,10 @@ fn a_placement_lost_before_its_reply_settles_by_client_id() {
             "O-LOST-1".to_owned(),
             json!({"status": "closed", "vol_exec": "0.01000000", "cl_ord_id": cl_ord_id}),
         );
+        st.queried_orders.insert(
+            "O-ANOTHER".to_owned(),
+            json!({"status": "canceled", "vol_exec": "0.0", "cl_ord_id": "another"}),
+        );
         st.trades.insert(
             "T-LOST-1".to_owned(),
             json!({"ordertxid": "O-LOST-1", "type": "buy", "price": "65000.0",
@@ -817,7 +820,20 @@ fn a_placement_lost_before_its_reply_settles_by_client_id() {
         &events[1].event,
         OrderEvent::Filled { quantity, .. } if (*quantity - 0.01).abs() < 1e-12
     ));
-    assert!(venue.check_health().is_ok());
+
+    // Orders are refused until recovery has finished.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let resumed = (0..).take_while(|_| Instant::now() < deadline).any(|n| {
+        venue.check_health().expect("recovery should succeed");
+        venue
+            .submit(submit_req(&format!("after-{n}"), Side::Buy, 65_000.0, 0.01, false))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        let _ = venue.poll_with_timing();
+        let st = fake.state.lock().unwrap();
+        st.ws_received.iter().filter(|m| m["method"] == "add_order").count() > 1
+    });
+    assert!(resumed, "recovery should finish");
 }
 
 #[test]
