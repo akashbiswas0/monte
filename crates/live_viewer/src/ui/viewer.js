@@ -1591,6 +1591,7 @@ async function sendStrategyControl(strategyId, payload) {
   strategyControlBusy.add(strategyId);
   renderStrategyPanel();
   const appliedFields = strategyControlFieldsForPayload(payload);
+  let accepted = false;
   try {
     const headers = { "Content-Type": "application/json" };
     if (viewerControlToken) {
@@ -1606,7 +1607,8 @@ async function sendStrategyControl(strategyId, payload) {
       body.status.received_unix_ms = currentViewerUnixMs();
       strategies.set(body.status.strategy_id, body.status);
     }
-    if (!response.ok || !body.accepted) {
+    accepted = response.ok && body.accepted;
+    if (!accepted) {
       window.alert(body.message || "strategy control rejected");
     } else {
       clearStrategyDraftDirtyFields(strategyId, appliedFields);
@@ -1618,6 +1620,13 @@ async function sendStrategyControl(strategyId, payload) {
     window.alert(String(error));
   } finally {
     strategyControlBusy.delete(strategyId);
+    if (!accepted && payload.command === "set_mode") {
+      // The menu only sends when its value changes, so it has to go back to
+      // the strategy's own mode before the same one can be picked again.
+      clearStrategyDraftDirtyFields(strategyId, ["mode"]);
+      syncStrategyDraft(strategies.get(strategyId));
+      renderStrategyPanel({ force: true });
+    }
     render();
   }
 }

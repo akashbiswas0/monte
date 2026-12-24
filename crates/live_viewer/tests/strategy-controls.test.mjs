@@ -48,3 +48,38 @@ test("Apply refuses a blank drawdown field instead of sending 0, which turns the
   apply();
   assert.equal(JSON.stringify(context.sent), '[{"command":"set_drawdown_params","drawdown_reduce":50,"drawdown_shutdown":0}]');
 });
+
+test("a failed mode change puts the menu back on the strategy's own mode", async () => {
+  const replies = {
+    refused: async () => ({ ok: true, text: async () => '{"accepted":false,"message":"refused"}' }),
+    unreachable: async () => { throw new Error("network error"); },
+  };
+  for (const [name, fetch] of Object.entries(replies)) {
+    let change;
+    const redraws = [];
+    const context = vm.createContext({
+      els: { strategyPanel: { addEventListener: (_type, handler) => { change = handler; } } },
+      strategies: new Map([["Strategy:s", { strategy_id: "Strategy:s", mode: "Normal" }]]),
+      strategyControlDrafts: new Map(),
+      strategyControlBusy: new Set(),
+      viewerControlToken: "",
+      window: { alert() {} },
+      markStrategyPanelInteraction() {},
+      render() {},
+      renderStrategyPanel: ({ force = false } = {}) => redraws.push(force),
+      fetch,
+    });
+    for (const [start, end] of [
+      ['els.strategyPanel.addEventListener("change"', 'els.strategyPanel.addEventListener("pointerdown"'],
+      ["function updateStrategyDraftField(", "function renderStatus("],
+    ]) {
+      vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
+    }
+    change({ target: { value: "Stopped", closest: () => ({ dataset: { strategyId: "Strategy:s", strategyControl: "mode" } }) } });
+    assert.equal(context.draftForStrategy("Strategy:s").mode, "Stopped", name);
+    await new Promise(setImmediate);
+    assert.equal(context.draftForStrategy("Strategy:s").mode, "Normal", name);
+    // The menu still has the focus, which holds back an unforced redraw.
+    assert.ok(redraws.includes(true), name);
+  }
+});
