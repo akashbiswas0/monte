@@ -1364,7 +1364,9 @@ fn build_actor_slot(
     let tick_size = options.tick_size_for(&instrument)?;
     let order_rules = options.order_rules_for(&instrument);
     // A configured size is sent as it is, so it must be one the venue takes.
-    if params.quantity < order_rules.min_quantity {
+    // The minimum may be a product, such as OKX's 0.1 contracts of 0.1 AAVE,
+    // which floating point puts a hair above 0.01.
+    if params.quantity < order_rules.min_quantity * (1.0 - 1e-9) {
         return Err(StrategyBuildError::InvalidField {
             owner,
             field: "quantity",
