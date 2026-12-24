@@ -65,7 +65,7 @@ impl QfexOrderResponse {
     /// QFEX reports every execution as `FILLED`, even one that leaves part of
     /// the order resting.
     pub(super) fn status(&self, rules: &QfexMarketRules) -> &str {
-        let open = |left| rules.signed_position_to_lots(left).is_ok_and(|lots| lots > 0);
+        let open = |left| rules.signed_position_to_lots(left) != Ok(0);
         match self.status.as_str() {
             "FILLED" if self.quantity_remaining.is_some_and(open) => "PARTIAL_FILL",
             status => status,

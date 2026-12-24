@@ -2499,6 +2499,15 @@ fn a_filled_report_with_nothing_remaining_closes_the_order() {
 }
 
 #[test]
+fn a_filled_report_with_an_unreadable_remainder_is_an_error() {
+    let (mut tracker, cid) = recovery_order();
+    let mut row = order_resp("V", &cid, "FILLED", "BUY", 200., 2., false, None, 100.);
+    row.quantity_remaining = Some(0.500_000_000_1);
+    assert!(tracker.on_order_response(&row, 2).is_err());
+    assert!(tracker.has_open_orders());
+}
+
+#[test]
 fn recovery_keeps_an_order_whose_filled_report_was_partial() {
     let (mut tracker, cid) = recovery_order();
     let mut recovery = Recovery::start(&tracker, RecoveryLimits::default()).unwrap();
