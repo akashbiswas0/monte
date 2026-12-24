@@ -21,6 +21,30 @@ impl OkxOrders {
             .is_some_and(|order| order.live.amend_total().is_some())
     }
 
+    /// Whether a report shows the order as the amendment in flight leaves it
+    /// (`Some(true)`) or as it was before (`Some(false)`).
+    pub(super) fn shows_amend(&self, client: &str, item: &Value) -> Option<bool> {
+        let order = self.orders.get(client)?;
+        let amend = order.pending_amend.as_ref()?;
+        let total = order.live.amend_total()?;
+        let ticks = |text: &str| self.units.parse_wire_price(text).ok();
+        let px = item["px"].as_str().and_then(ticks);
+        let lots = item["sz"]
+            .as_str()
+            .and_then(|sz| self.units.parse_wire_lots(sz).ok())?;
+        let shows = |price: &str, size: u64| {
+            lots == size && px.is_none_or(|px| Some(px) == ticks(price))
+        };
+        match (
+            shows(&order.price, order.live.quantity()),
+            shows(&amend.new_price, total),
+        ) {
+            (false, true) => Some(true),
+            (true, false) => Some(false),
+            _ => None,
+        }
+    }
+
     pub(crate) fn apply_status(
         &mut self,
         cl_ord_id: &str,
@@ -51,6 +75,7 @@ impl OkxOrders {
             None if !terminal => 0,
             None => return Err(fatal("OKX terminal order missing accFillSz".into())),
         };
+        let shown = self.shows_amend(cl_ord_id, item);
         let Some(order) = self.orders.get_mut(cl_ord_id) else {
             let closed = self.finished_cl_ord_ids.get(cl_ord_id)
                 .ok_or_else(||fatal(format!("OKX reported an order this strategy did not place (clOrdId={cl_ord_id:?}): {item}")))?;
@@ -72,7 +97,8 @@ impl OkxOrders {
         order.placing = false;
 
         // After reconnect the status can omit the request ID. Only a
-        // distinct size matching the transmitted amendment proves success.
+        // distinct price or size matching the transmitted amendment proves
+        // success.
         if let Some(amend) = &order.pending_amend
             && let Some(total) = order.live.amend_total()
         {
@@ -108,15 +134,11 @@ impl OkxOrders {
                     self.accept_amend(cl_ord_id, at, events)?;
                 }
                 // An old push can describe a previous amendment of the same size.
-                _ if changed && source == Source::Snapshot && request.is_none() => {
+                _ if shown == Some(true) && source == Source::Snapshot && request.is_none() => {
                     self.accept_amend(cl_ord_id, at, events)?;
                 }
-                _ if terminal
-                    && source == Source::Snapshot
-                    && request.is_none()
-                    && size == Some(order.live.quantity())
-                    && total != order.live.quantity() =>
-                {
+                // Nothing can amend an order that has ended.
+                _ if terminal && !ours && shown == Some(false) => {
                     let req = amend.req_id.clone();
                     self.reject_amend(cl_ord_id, &req, RejectReason::ReplacedOrderGone, at, events);
                 }
@@ -158,6 +180,7 @@ impl OkxOrders {
             )?;
         }
         if source == Source::Push
+            && shown != Some(false)
             && order.live.amend_total().is_some()
             && (terminal || cumulative > order.live.executed())
         {

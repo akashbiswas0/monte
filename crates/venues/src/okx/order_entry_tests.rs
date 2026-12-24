@@ -2055,6 +2055,119 @@ fn check_amend_race(accepted: bool) {
     assert_eq!(orders.base_balance(), 0.003);
 }
 
+/// `sent_spot`'s bid at 95,000 with a reprice to 94,000 in flight, and the
+/// reprice's `reqId`.
+fn spot_reprice_in_flight() -> (OkxOrders, String, String) {
+    let (mut orders, client) = sent_spot();
+    let live = json!({"state":"live","ordId":"oid","accFillSz":"0"});
+    orders
+        .apply_status(&client, &live, Source::Push, 1, &mut vec![])
+        .unwrap();
+    orders
+        .queue_replace(
+            ReplaceOrderRequest {
+                cancel: cancel_req("OKX.BTCUSDT", "test", Side::Buy),
+                submit: submit_req(
+                    "OKX.BTCUSDT",
+                    "child",
+                    Side::Buy,
+                    94000.,
+                    0.003,
+                    true,
+                    TimeInForce::Gtc,
+                ),
+            },
+            2,
+        )
+        .unwrap();
+    let wire: Value = serde_json::from_str(&orders.next_post().unwrap().text).unwrap();
+    let request = wire["args"][0]["reqId"].as_str().unwrap().to_owned();
+    (orders, client, request)
+}
+
+fn amend_outcome(events: &[crate::worker::VenueEvent]) -> Vec<String> {
+    events
+        .iter()
+        .map(|event| match &event.event {
+            OrderEvent::Accepted { internal_order_id, .. } => format!("Accepted {internal_order_id}"),
+            OrderEvent::CancelAccepted { internal_order_id, .. } => {
+                format!("CancelAccepted {internal_order_id}")
+            }
+            OrderEvent::Rejected {
+                internal_order_id,
+                reason: RejectReason::ReplacedOrderGone,
+                ..
+            } => format!("ReplacedOrderGone {internal_order_id}"),
+            OrderEvent::Filled {
+                internal_order_id,
+                left_book,
+                ..
+            } => format!("Filled {internal_order_id} left_book={left_book}"),
+            OrderEvent::Expired { internal_order_id, .. } => format!("Expired {internal_order_id}"),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+/// A reprice keeps the size, so only the price shows which order was filled.
+#[test]
+fn a_fill_at_the_old_price_belongs_to_the_order_being_repriced() {
+    let push = |orders: &mut OkxOrders, row: Value| {
+        let events = orders
+            .on_message(&json!({"arg":{"channel":"orders"},"data":[row]}), 3)
+            .unwrap();
+        assert_eq!(orders.take_needs_recovery(), None);
+        amend_outcome(&events)
+    };
+    let fill = |client: &str, state: &str, size: &str| {
+        json!({"instId":"BTC-USDT","clOrdId":client,"ordId":"oid","state":state,"side":"buy",
+            "px":"95000","sz":"0.003","reqId":"","tradeId":"1","fillSz":size,"fillPx":"95000",
+            "accFillSz":size})
+    };
+    let (mut orders, client, _) = spot_reprice_in_flight();
+    assert_eq!(
+        push(&mut orders, fill(&client, "filled", "0.003")),
+        ["ReplacedOrderGone child", "Filled test left_book=true"]
+    );
+    assert!(orders.ledger.settled());
+
+    // After a partial fill the reprice can still go through.
+    let (mut orders, client, request) = spot_reprice_in_flight();
+    assert_eq!(
+        push(&mut orders, fill(&client, "partially_filled", "0.001")),
+        ["Filled test left_book=false"]
+    );
+    let amended = json!({"instId":"BTC-USDT","clOrdId":client,"ordId":"oid",
+        "state":"partially_filled","side":"buy","px":"94000","sz":"0.003","reqId":request,
+        "amendResult":"0","accFillSz":"0.001"});
+    assert_eq!(
+        push(&mut orders, amended),
+        ["CancelAccepted test", "Accepted child"]
+    );
+    assert_eq!(orders.base_balance(), 0.001);
+}
+
+#[test]
+fn recovery_settles_a_reprice_by_the_reported_price() {
+    for (px, expected) in [
+        ("95000", &["ReplacedOrderGone child", "Expired test"][..]),
+        (
+            "94000",
+            &["CancelAccepted test", "Accepted child", "Expired child"][..],
+        ),
+    ] {
+        let (mut orders, client, _) = spot_reprice_in_flight();
+        let status =
+            json!({"ordId":"oid","state":"canceled","px":px,"sz":"0.003","accFillSz":"0"});
+        let mut events = vec![];
+        orders
+            .apply_status(&client, &status, Source::Snapshot, 3, &mut events)
+            .unwrap();
+        assert_eq!(amend_outcome(&events), expected, "{px}");
+        assert!(orders.ledger.settled());
+    }
+}
+
 #[test]
 fn late_order_reports_check_the_closed_total_and_exchange_time() {
     let (mut orders, client) = sent_spot();

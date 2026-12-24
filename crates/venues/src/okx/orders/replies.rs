@@ -423,10 +423,11 @@ impl OkxOrders {
 
         let cl_ord_id = item["clOrdId"].as_str().unwrap_or("");
         self.apply_status(cl_ord_id, item, super::Source::Push, now, events)?;
-        if self.awaiting_amend(cl_ord_id) {
+        if !self.awaiting_amend(cl_ord_id) {
+            self.retry_deferred_cancel(cl_ord_id);
+        } else if self.shows_amend(cl_ord_id, item) != Some(false) {
             return Ok(());
         }
-        self.retry_deferred_cancel(cl_ord_id);
 
         // Apply any incremental fill carried on this push.
         let trade_id = item["tradeId"].as_str().unwrap_or("");
