@@ -9,7 +9,7 @@ const parts = context.statsInstrumentParts;
 const options = (items, filters, key) => JSON.parse(JSON.stringify(context.statsInstrumentOptions(items.map(parts), filters, key)));
 
 test('families normalize quote currencies and wrapped assets', () => {
-  for (const [instrument, family] of [['KURU1.CBBTCUSDC', 'BTC'], ['KURU1.WETHUSDC', 'ETH'], ['COINBASE.BTC-USD', 'BTC'], ['HYPERLIQUID.ETHUSDCP', 'ETH'], ['KURU1.XAUT0USDC', 'XAUT'], ['KURU1.MONUSDC', 'MON'], ['HYPERLIQUID.XYZ.ANTUSDCP', 'ANT'], ['HYPERLIQUID.XYZ.GOLDUSDCP', 'GOLD']]) {
+  for (const [instrument, family] of [['KURU1.CBBTCUSDC', 'BTC'], ['KURU1.WETHUSDC', 'ETH'], ['COINBASE.BTC-USD', 'BTC'], ['HYPERLIQUID.ETHUSDCP', 'ETH'], ['KURU1.XAUT0USDC', 'XAUT'], ['KURU1.MONUSDC', 'MON'], ['HYPERLIQUID.XYZ.ANTUSDCP', 'ANT'], ['HYPERLIQUID.XYZ.GOLDUSDCP', 'GOLD'], ['QFEX.NVDAUSDP', 'NVDA'], ['PYTH.EQUITY.US.NVDAUSD', 'NVDA'], ['COINBASE.ADAUSD', 'ADA'], ['KURU2.MONAUSD', 'MON'], ['PERPL.MONAUSDP', 'MON']]) {
     assert.equal(parts(instrument).family, family);
     assert.equal(parts(instrument).exchange, instrument.split('.')[0]);
   }
