@@ -51,6 +51,10 @@ pub fn fetch_params(
             def.instrument
         )));
     }
+    let slot0 = definition::fetch_slot0(&call, pool_manager_address, &key.id())
+        .now_or_never()
+        .ok_or_else(|| ExecutionError::new("UNIV4 slot0 did not resolve"))?
+        .map_err(ExecutionError::new)?;
     let params = ClmmPoolParams {
         instrument,
         chain_id,
@@ -59,6 +63,7 @@ pub fn fetch_params(
         base_decimals: def.base_decimals,
         quote_decimals: def.quote_decimals,
         fee_pips: def.fee,
+        protocol_fee: slot0.protocol_fee,
         tick_spacing: def.tick_spacing,
         range_tick_spacings,
         inverted: def.inverted,

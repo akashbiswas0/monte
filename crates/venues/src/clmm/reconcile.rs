@@ -207,8 +207,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
                 };
                 if base > QTY_EPSILON && quote > QTY_EPSILON {
                     let reported_base = base.min(order_qty);
-                    let fee_rate = f64::from(self.params.fee_pips)
-                        / f64::from(crate::univ4::PIPS_DENOMINATOR);
+                    let fee_rate = self.params.taker_fee(side);
                     let gross_price = quote / reported_base;
                     let pre_fee_price = match side {
                         Side::Buy => gross_price * (1.0 - fee_rate),

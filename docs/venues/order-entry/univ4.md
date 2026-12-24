@@ -38,7 +38,7 @@ Uniswap v4 uses the same Concentrated Liquidity Market Maker (CLMM) limit-order 
 
 | Order kind | Contract call | Mechanics |
 | --- | --- | --- |
-| **IOC (`Aggressor`)** | `v4Swap` | `Buy` runs `exactOutput` (`amountSpecified > 0`); `Sell` runs `exactInput` (`amountSpecified < 0`) for named base, capped at `sqrtPriceLimitX96` (net of pool fee). Inverted pools (`currency0` = quote) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use reciprocal raw price |
+| **IOC (`Aggressor`)** | `v4Swap` | `Buy` runs `exactOutput` (`amountSpecified > 0`); `Sell` runs `exactInput` (`amountSpecified < 0`) for named base, capped at `sqrtPriceLimitX96` (net of the pool and protocol fees). Inverted pools (`currency0` = quote) flip `zeroForOne` (`Buy` = `true`, `Sell` = `false`) and use reciprocal raw price |
 | **Limit (`Quoter`, `post_only: true`)** | `v4PlaceLimit` | Single-sided LP range (`salt = bytes32(uint256(cloid))`, width `range_tick_spacings * tick_spacing`, default `1`). Straight pools: `Buy` `tickUpper <= price_tick` (100% `currency1`), `Sell` `tickLower >= price_tick` (100% `currency0`). Inverted pools reverse tick direction (`Buy` `tickLower > currentTick` in `currency0`, `Sell` `tickUpper <= currentTick` in `currency1`, liquidity sized in `currency1`, flipped auto-burn edge). Crossing skips mint and emits `LimitRejected(..., REJECT_POST_ONLY_WOULD_CROSS)` on a confirmed receipt → `PostOnlyWouldCross` |
 | **Modify** | `v4ReplaceLimit` | Flash-accounting burn + mint in a single `unlock()`, netting token deltas before settling; refused replace keeps parent resting |
 | **Cancel** | `v4CancelLimit` | `u64` `cloid` enables pre-ack cancels; also submitted automatically on full range crossing (auto-burn) |
@@ -46,7 +46,7 @@ Uniswap v4 uses the same Concentrated Liquidity Market Maker (CLMM) limit-order 
 
 ## Fills and Fees
 
-- **Swaps:** `SwapExecuted` reports exact `(amount0, amount1)`; adapter emits pre-fee average execution price and positive `fee_quote`.
+- **Swaps:** `SwapExecuted` reports exact `(amount0, amount1)`; adapter emits pre-fee average execution price and positive `fee_quote`, which includes the protocol's cut (`slot0.protocolFee`, read once at startup).
 - **LP limit orders:** fills emit on burn/collect (`LimitCanceled` or `LimitReplaced`) using realized `(amount0, amount1, fee0, fee1)`. Accrued LP fees report as a **negative `fee_quote`** (maker rebate).
 - **Default simulation fees:** parsed from the instrument's `_<pips>` suffix (`maker = -pips / 100`, `taker = +pips / 100`, e.g. `-5` / `+5` bps for `UNIV4.143.MONUSDC_500`; `default_fee_bps` in `crates/venues/src/fees.rs`). `QueueModel::Clmm` de-grosses recorded fee-inclusive levels/swaps to pre-fee pool prices so simulation matches live.
 

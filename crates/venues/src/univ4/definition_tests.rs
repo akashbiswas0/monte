@@ -13,6 +13,9 @@ const USDC_SYMBOL: &str = "0x\
 const SIX: &str = "0x0000000000000000000000000000000000000000000000000000000000000006";
 /// The MON/USDC pool's `Slot0` at block 126,600,000.
 const SLOT0: &str = "0x0000000001f4000000fb0faf000000000000000000000192bca5b5f936500000";
+/// The same pool with a 125 pip protocol fee each way.
+const SLOT0_WITH_PROTOCOL_FEE: &str =
+    "0x0000000001f407d07dfb0faf000000000000000000000192bca5b5f936500000";
 
 fn recorded(slot0: &str) -> RecordedViews {
     let none: &[Word] = &[];
@@ -255,6 +258,7 @@ fn order_entry_resolves_inverted_and_straight_pools() {
         reply(SIX),
         reply(WETH_SYMBOL),
         reply(EIGHTEEN),
+        reply(SLOT0_WITH_PROTOCOL_FEE),
     ]);
     let params = crate::univ4::oe::fetch_params(
         &url,
@@ -268,8 +272,9 @@ fn order_entry_resolves_inverted_and_straight_pools() {
     .unwrap();
     assert!(params.inverted);
     assert_eq!((params.base_decimals, params.quote_decimals), (6, 18));
+    assert_eq!(params.protocol_fee, 125 | (125 << 12));
     let calls = server.join().unwrap();
-    assert_eq!(calls.len(), 5);
+    assert_eq!(calls.len(), 6);
 
     // Mismatched configured instrument on an inverted pool is still refused.
     let (url, server) = crate::mock_rpc::mock_rpc(vec![
@@ -296,8 +301,12 @@ fn order_entry_resolves_inverted_and_straight_pools() {
     server.join().unwrap();
 
     // The same path builds a straight pool's parameters.
-    let (url, server) =
-        crate::mock_rpc::mock_rpc(vec![reply(SLOT0), reply(USDC_SYMBOL), reply(SIX)]);
+    let (url, server) = crate::mock_rpc::mock_rpc(vec![
+        reply(SLOT0),
+        reply(USDC_SYMBOL),
+        reply(SIX),
+        reply(SLOT0),
+    ]);
     let params = crate::univ4::oe::fetch_params(
         &url,
         MONAD_CHAIN_ID,
@@ -310,6 +319,7 @@ fn order_entry_resolves_inverted_and_straight_pools() {
     .unwrap();
     assert!(!params.inverted);
     assert_eq!((params.base_decimals, params.quote_decimals), (18, 6));
+    assert_eq!(params.protocol_fee, 0);
     server.join().unwrap();
 }
 

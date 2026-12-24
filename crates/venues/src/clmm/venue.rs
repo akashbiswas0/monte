@@ -50,7 +50,11 @@ pub struct ClmmPoolParams {
     pub base_decimals: u32,
     /// `currency1`'s decimals (pool key order).
     pub quote_decimals: u32,
+    /// The pool's LP fee.
     pub fee_pips: u32,
+    /// The protocol's own cut on v4, as `slot0` packs it: one 12-bit fee per
+    /// direction, charged on top of the LP fee. Zero on v3.
+    pub protocol_fee: u32,
     pub tick_spacing: i32,
     pub range_tick_spacings: u32,
     /// When true, `currency1` is the named base and `currency0` is the named quote.
@@ -83,6 +87,22 @@ impl ClmmPoolParams {
         } else {
             self.base_decimals
         }
+    }
+
+    /// Whether a trade on `side` sells `currency0` for `currency1`.
+    pub(super) fn zero_for_one(&self, side: Side) -> bool {
+        (side == Side::Sell) ^ self.inverted
+    }
+
+    /// What a taker on `side` pays, as a fraction: the pool's fee and, on v4,
+    /// the protocol's cut.
+    pub(super) fn taker_fee(&self, side: Side) -> f64 {
+        let pips = if self.zero_for_one(side) {
+            crate::univ4::zero_for_one_fee(self.protocol_fee, self.fee_pips)
+        } else {
+            crate::univ4::one_for_zero_fee(self.protocol_fee, self.fee_pips)
+        };
+        f64::from(pips) / f64::from(crate::univ4::PIPS_DENOMINATOR)
     }
 
     /// Whether a limit order on `side` rests below `currentTick` (100% `currency1`),
@@ -244,7 +264,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
             ))
         })?;
 
-        let fee = f64::from(self.params.fee_pips) / f64::from(crate::univ4::PIPS_DENOMINATOR);
+        let fee = self.params.taker_fee(request.side);
         let pre_fee_limit = match request.side {
             Side::Buy => request.price * (1.0 - fee),
             Side::Sell => request.price / (1.0 - fee),
@@ -259,7 +279,7 @@ impl<T: ChainTransport> ClmmExecutionVenue<T> {
 
         // Straight: Sell pays token0 -> token1 (zero_for_one = true).
         // Inverted: Buy pays token0 (quote) -> token1 (base) (zero_for_one = true).
-        let zero_for_one = (request.side == Side::Sell) ^ self.params.inverted;
+        let zero_for_one = self.params.zero_for_one(request.side);
         // v3: positive = exactInput, negative = exactOutput.
         // v4: negative = exactInput, positive = exactOutput.
         // In both orientations, Sell = exactInput of named base and Buy = exactOutput of named base.
