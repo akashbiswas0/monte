@@ -55,34 +55,34 @@ test("a failed mode change puts the menu back on the strategy's own mode", async
     unreachable: async () => { throw new Error("network error"); },
   };
   for (const [name, fetch] of Object.entries(replies)) {
-    for (const focused of ["mode", "drawdown_reduce"]) {
-      let change;
-      const redraws = [];
-      const context = vm.createContext({
-        els: { strategyPanel: { addEventListener: (_type, handler) => { change = handler; } } },
-        strategies: new Map([["Strategy:s", { strategy_id: "Strategy:s", mode: "Normal" }]]),
-        strategyControlDrafts: new Map(),
-        strategyControlBusy: new Set(),
-        viewerControlToken: "",
-        window: { alert() {} },
-        document: { activeElement: { dataset: { strategyId: "Strategy:s", strategyControl: focused } } },
-        markStrategyPanelInteraction() {},
-        render() {},
-        renderStrategyPanel: ({ force = false } = {}) => redraws.push(force),
-        fetch,
-      });
-      for (const [start, end] of [
-        ['els.strategyPanel.addEventListener("change"', 'els.strategyPanel.addEventListener("pointerdown"'],
-        ["function updateStrategyDraftField(", "function renderStatus("],
-      ]) {
-        vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
-      }
-      change({ target: { value: "Stopped", closest: () => ({ dataset: { strategyId: "Strategy:s", strategyControl: "mode" } }) } });
-      assert.equal(context.draftForStrategy("Strategy:s").mode, "Stopped", name);
-      await new Promise(setImmediate);
-      assert.equal(context.draftForStrategy("Strategy:s").mode, "Normal", name);
-      // An unforced redraw waits for the focus to leave: right for another input, not for the menu itself.
-      assert.equal(redraws.includes(true), focused === "mode", `${name}, ${focused}`);
+    let change;
+    const menu = { value: "Stopped", closest: () => ({ dataset: { strategyId: "Strategy:s", strategyControl: "mode" } }) };
+    const redraws = [];
+    const context = vm.createContext({
+      els: { strategyPanel: { addEventListener: (_type, handler) => { change = handler; }, querySelector: () => menu } },
+      strategies: new Map([["Strategy:s", { strategy_id: "Strategy:s", mode: "Normal" }]]),
+      strategyControlDrafts: new Map(),
+      strategyControlBusy: new Set(),
+      viewerControlToken: "",
+      window: { alert() {} },
+      CSS: { escape: id => id },
+      markStrategyPanelInteraction() {},
+      render() {},
+      renderStrategyPanel: ({ force = false } = {}) => redraws.push(force),
+      fetch,
+    });
+    for (const [start, end] of [
+      ['els.strategyPanel.addEventListener("change"', 'els.strategyPanel.addEventListener("pointerdown"'],
+      ["function updateStrategyDraftField(", "function renderStatus("],
+    ]) {
+      vm.runInContext(source.slice(source.indexOf(start), source.indexOf(end)), context);
     }
+    change({ target: menu });
+    assert.equal(context.draftForStrategy("Strategy:s").mode, "Stopped", name);
+    await new Promise(setImmediate);
+    assert.equal(context.draftForStrategy("Strategy:s").mode, "Normal", name);
+    assert.equal(menu.value, "Normal", name);
+    // A forced redraw would take the focus from another input.
+    assert.ok(!redraws.includes(true), name);
   }
 });

@@ -1625,9 +1625,9 @@ async function sendStrategyControl(strategyId, payload) {
       // the strategy's own mode before the same one can be picked again.
       clearStrategyDraftDirtyFields(strategyId, ["mode"]);
       syncStrategyDraft(strategies.get(strategyId));
-      // While it has the focus, only a forced redraw changes it.
-      const focused = document.activeElement?.dataset;
-      renderStrategyPanel({ force: focused?.strategyId === strategyId && focused.strategyControl === "mode" });
+      // In place, because a redraw waits while any input has the focus.
+      const menu = els.strategyPanel.querySelector(`select[data-strategy-id="${CSS.escape(strategyId)}"]`);
+      if (menu) menu.value = draftForStrategy(strategyId).mode;
     }
     render();
   }
