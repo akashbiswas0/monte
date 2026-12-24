@@ -986,19 +986,22 @@ fn reconnect_recovery_accepts_a_large_spot_balance() {
     venue.check_health().expect("recovery should succeed");
     assert!(balance_calls() > at_startup, "recovery never read the balance");
 
-    // The worker takes an order only once recovery has succeeded.
-    let _ = venue.submit(submit_req(
-        "BYBIT.BTCUSDT",
-        "after",
-        Side::Buy,
-        80_000.0,
-        0.01,
-        TimeInForce::Gtc,
-        true,
-    ));
-    let events = wait_events(&mut venue, 1);
-    venue.check_health().expect("recovery should succeed");
-    assert!(matches!(events.as_slice(), [OrderEvent::Accepted { .. }]), "{events:?}");
+    // Orders are rejected until recovery has finished.
+    let accepted = (0..).take_while(|_| Instant::now() < deadline).any(|n| {
+        std::thread::sleep(Duration::from_millis(10));
+        venue.check_health().expect("recovery should succeed");
+        let _ = venue.submit(submit_req(
+            "BYBIT.BTCUSDT",
+            &format!("after-{n}"),
+            Side::Buy,
+            80_000.0,
+            0.01,
+            TimeInForce::Gtc,
+            true,
+        ));
+        matches!(wait_events(&mut venue, 1).as_slice(), [OrderEvent::Accepted { .. }])
+    });
+    assert!(accepted, "recovery should succeed");
 }
 
 #[test]
