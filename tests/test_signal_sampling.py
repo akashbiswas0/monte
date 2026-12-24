@@ -1218,6 +1218,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 str(output_path),
             )
 
+    @patch.dict(os.environ, clear=True)
+    @patch("monte.signal_sampling.sampling._dotenv_values", new=lambda path: {})
     def test_sampling_data_reuses_matching_sampling_metadata(self) -> None:
         script = """
 from pathlib import Path
@@ -1270,15 +1272,25 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 {"spec", "sampling_params", "binary"},
             )
 
+            # Version 1 omitted source overrides, so even matching hashes
+            # could refer to data from a different colo.
+            metadata["version"] = 1
+            metadata_path.write_text(json.dumps(metadata))
+            miss_log = io.StringIO()
+            with contextlib.redirect_stderr(miss_log):
+                SignalSampling.run(spec, binary_path=command, env=env)
+            self.assertEqual(count_path.read_text(), "2")
+            self.assertIn("sampling metadata version changed", miss_log.getvalue())
+
             changed_env = {**env, "MARKET_DATA_ROOT": tmp_path / "other_market_data"}
             miss_log = io.StringIO()
             with contextlib.redirect_stderr(miss_log):
                 SignalSampling.run(spec, binary_path=command, env=changed_env)
-            self.assertEqual(count_path.read_text(), "2")
+            self.assertEqual(count_path.read_text(), "3")
             self.assertIn("sampling env changed: MARKET_DATA_ROOT", miss_log.getvalue())
 
             # These also choose which recorded data the binary reads.
-            count = 2
+            count = 3
             for key in (
                 "DATA_DIR",
                 "INSTRUMENT_METADATA_PATH",
@@ -1290,13 +1302,12 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     SignalSampling.run(spec, binary_path=command, env=changed_env)
                     count += 1
                     self.assertEqual(count_path.read_text(), str(count))
-            count_path.write_text("2")
 
             binary_path.write_text(f"{script}\n# changed\n")
             miss_log = io.StringIO()
             with contextlib.redirect_stderr(miss_log):
                 SignalSampling.run(spec, binary_path=command, env=changed_env)
-            self.assertEqual(count_path.read_text(), "3")
+            self.assertEqual(count_path.read_text(), str(count + 1))
             self.assertIn(
                 f"binary input file changed: {binary_path.resolve()}",
                 miss_log.getvalue(),
