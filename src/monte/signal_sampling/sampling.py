@@ -38,7 +38,7 @@ SIGNAL_SAMPLING_ROOT_ENV = "SIGNAL_SAMPLING_ROOT"
 SAMPLE_TABLE_FILENAME = "samples.csv"
 NPY_OUTPUT_DIRNAME = "samples"
 SAMPLING_METADATA_FILENAME = "sampling_metadata.json"
-SAMPLING_METADATA_VERSION = 2
+SAMPLING_METADATA_VERSION = 3
 SAMPLING_SPEC_FILENAME = "spec.json"
 SAMPLING_ID_LENGTH = 15
 SAMPLING_PARAMETER_ENV_KEYS = {
@@ -368,7 +368,9 @@ class SignalSampling:
                         else:
                             output.replace(job.output_path)
                     job.save_spec()
-                    _write_sampling_metadata(job.metadata_path, job.metadata)
+                    _write_sampling_metadata(
+                        job.metadata_path, {**job.metadata, "table": _table_stat(job.output_path)}
+                    )
             return SignalSamplingResult(
                 published_args, "".join(reused) + result.stdout, result.stderr, output_paths
             )
@@ -816,6 +818,9 @@ def _sampling_reuse_check(
             f"{metadata.get('version')} -> {SAMPLING_METADATA_VERSION}"
         ]
 
+    if metadata.get("table") != _table_stat(output_path):
+        return False, [f"sampling output replaced by another run: {output_path}"]
+
     stored_hashes = metadata.get("hashes")
     expected_hashes = expected_metadata["hashes"]
     if not isinstance(stored_hashes, Mapping):
@@ -961,6 +966,12 @@ def _directory_has_files(path: Path) -> bool:
     if not path.is_dir():
         return False
     return any(path.iterdir())
+
+
+def _table_stat(output_path: Path) -> JsonObject:
+    """Tells a cached table from one a remote run or an explicit path wrote there."""
+    stat = output_path.stat()
+    return {"size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
 
 
 def _write_sampling_metadata(metadata_path: Path, metadata: JsonObject) -> None:

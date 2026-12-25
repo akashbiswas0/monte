@@ -1445,6 +1445,15 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 {"spec", "sampling_params", "binary"},
             )
 
+            # A remote run with this name, or a run with this path, replaces
+            # only the table.
+            (sampling_root / "cached_sampling" / "samples.csv").write_text("timestamp,value\n3,4\n")
+            miss_log = io.StringIO()
+            with contextlib.redirect_stderr(miss_log):
+                SignalSampling.run(spec, binary_path=command, env=env)
+            self.assertEqual(count_path.read_text(), "2")
+            self.assertIn("sampling output replaced by another run", miss_log.getvalue())
+
             # Version 1 omitted source overrides, so even matching hashes
             # could refer to data from a different colo.
             metadata["version"] = 1
@@ -1452,18 +1461,18 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             miss_log = io.StringIO()
             with contextlib.redirect_stderr(miss_log):
                 SignalSampling.run(spec, binary_path=command, env=env)
-            self.assertEqual(count_path.read_text(), "2")
+            self.assertEqual(count_path.read_text(), "3")
             self.assertIn("sampling metadata version changed", miss_log.getvalue())
 
             changed_env = {**env, "MARKET_DATA_ROOT": tmp_path / "other_market_data"}
             miss_log = io.StringIO()
             with contextlib.redirect_stderr(miss_log):
                 SignalSampling.run(spec, binary_path=command, env=changed_env)
-            self.assertEqual(count_path.read_text(), "3")
+            self.assertEqual(count_path.read_text(), "4")
             self.assertIn("sampling env changed: MARKET_DATA_ROOT", miss_log.getvalue())
 
             # These also choose which recorded data the binary reads.
-            count = 3
+            count = 4
             for key in (
                 "DATA_DIR",
                 "INSTRUMENT_METADATA_PATH",

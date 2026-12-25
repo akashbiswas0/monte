@@ -109,7 +109,9 @@ depth_csv, deep_csv = result.output_paths
 ```
 
 Python checks the usual sampling cache for each spec under `SIGNAL_SAMPLING_ROOT`
-and sends only cache misses to Rust. Explicit output paths always run.
+and sends only cache misses to Rust. Explicit output paths always run. A table
+that another run has replaced, such as a remote run with the same name, is
+sampled again.
 If every spec is cached, Python skips replay. The `output_paths` tuple contains
 one final CSV path per input spec in order, including cache hits. Set
 `SIGNAL_SAMPLING_ROOT` to a nonempty directory path for managed outputs.
