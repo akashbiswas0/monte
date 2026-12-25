@@ -293,9 +293,11 @@ impl Rest {
             body.insert("cl_ord_id".to_owned(), json!(cl_ord_id));
             let result = self.post_private(path, body).await?;
             let found = result[list].as_object().and_then(|orders| {
-                orders
-                    .iter()
-                    .find(|(_, entry)| entry["cl_ord_id"].as_str() == Some(cl_ord_id))
+                orders.iter().find(|(_, entry)| {
+                    entry["cl_ord_id"]
+                        .as_str()
+                        .is_some_and(|id| same_client_id(id, cl_ord_id))
+                })
             });
             if let Some((txid, entry)) = found {
                 return Ok(Some((txid.clone(), parse_rest_order(entry)?)));
@@ -567,6 +569,13 @@ fn parse_json_f64(value: &Value, field: &str) -> Result<f64, String> {
             .map_err(|error| format!("Kraken field {field} {text:?}: {error}"));
     }
     Err(format!("Kraken field {field} missing or invalid: {value}"))
+}
+
+/// Whether two spellings name the same client ID. Kraken stores it as a 128-bit
+/// integer, so it may not echo the dashes and case we sent.
+fn same_client_id(a: &str, b: &str) -> bool {
+    let digits = |id: &str| id.replace('-', "").to_ascii_lowercase();
+    digits(a) == digits(b)
 }
 
 fn is_unknown_order(error: &str) -> bool {
