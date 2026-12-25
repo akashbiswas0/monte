@@ -77,7 +77,7 @@ def main() -> int:
     ]
     print(f"local_build_spec: {spec_elapsed:.3f}s")
 
-    job_id = _remote_sampling_job_id(payload)
+    job_id = _remote_sampling_job_id(payload, remote_sampling.config)
     remote_dir = _posix_join(str(remote_sampling.config.remote_output_root), job_id)
     remote_spec_path = _posix_join(remote_dir, "spec.json")
     remote_output_path = _posix_join(remote_dir, "samples.csv")

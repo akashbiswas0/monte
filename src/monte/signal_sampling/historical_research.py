@@ -491,7 +491,7 @@ class RemoteHistoricalResearchClient:
         if start is None or end is None:
             raise ValueError("remote sampling spec requires start_ts and end_ts")
 
-        job_id = _remote_sampling_job_id(payload)
+        job_id = _remote_sampling_job_id(payload, self.config)
         remote_dir = _posix_join(str(self.config.remote_output_root), job_id)
         remote_spec_path = _posix_join(remote_dir, "spec.json")
         remote_output_path = _posix_join(remote_dir, "samples.csv")
@@ -1528,11 +1528,30 @@ def _concatenate_csv_shards(
     return rows_written
 
 
-def _remote_sampling_job_id(spec: JsonObject) -> str:
+def _remote_job_digest(config: RemoteHistoricalResearchConfig, **inputs: Any) -> str:
+    """Digest a run's inputs and the market data settings passed separately to
+    the replay command."""
+    fallback_root = config.fallback_market_data_root
+    return canonical_json_digest(
+        {
+            **inputs,
+            "colo": config.colo,
+            "fallback_colos": config.fallback_colos,
+            "fallback_market_data_root": str(fallback_root) if fallback_root is not None else None,
+        },
+        15,
+    )
+
+
+def _remote_sampling_job_id(spec: JsonObject, config: RemoteHistoricalResearchConfig) -> str:
+    """Name the run's folder on the host.
+
+    Runs with one name can overlap, so it covers the whole spec.
+    """
+    digest = _remote_job_digest(config, spec=spec, market_data_root=str(config.market_data_root))
     name = spec.get("name")
     if isinstance(name, str) and name:
-        return _safe_remote_name(name)
-    digest = canonical_json_digest(spec, 15)
+        return f"{_safe_remote_name(name)}_{digest}"
     return digest
 
 
@@ -1542,20 +1561,9 @@ def _remote_simulation_job_id(
     """Name the run's folder on the host.
 
     Runs of one instrument and window can overlap, so the name covers the whole
-    spec, the strategies it may only name by path, and the market data
-    settings passed separately to the replay command.
+    spec and the strategies it may only name by path.
     """
-    fallback_root = config.fallback_market_data_root
-    digest = canonical_json_digest(
-        {
-            "spec": spec,
-            "strategies": strategies,
-            "colo": config.colo,
-            "fallback_colos": config.fallback_colos,
-            "fallback_market_data_root": str(fallback_root) if fallback_root is not None else None,
-        },
-        15,
-    )
+    digest = _remote_job_digest(config, spec=spec, strategies=strategies)
     simulator = spec.get("simulator")
     instrument = None
     if isinstance(simulator, dict):
@@ -1571,7 +1579,7 @@ def _remote_simulation_job_id(
 
 def _safe_remote_name(value: str) -> str:
     safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
-    return safe.strip("._-") or _remote_sampling_job_id({"name": None, "value": value})
+    return safe.strip("._-") or canonical_json_digest({"name": None, "value": value}, 15)
 
 
 def _posix_join(*parts: str) -> str:

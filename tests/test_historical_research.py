@@ -312,20 +312,19 @@ class HistoricalResearchTests(unittest.TestCase):
             )
             self.assertIsNotNone(uploaded_spec)
             assert uploaded_spec is not None
-            self.assertEqual(
-                uploaded_spec["output_path"],
-                "/data/historical_outputs/coinbase_demo/samples.csv",
-            )
+            remote_dir, _, table = str(uploaded_spec["output_path"]).rpartition("/")
+            self.assertRegex(remote_dir, r"^/data/historical_outputs/coinbase_demo_[0-9a-f]{15}$")
+            self.assertEqual(table, "samples.csv")
 
             raw_ssh_commands = [command[-1] for command in commands if command[0] == "ssh"]
             self.assertTrue(
                 any(command.startswith("mkdir -m 0700 /tmp/monte-research-") for command in raw_ssh_commands)
             )
             install_cmd = next(
-                command for command in raw_ssh_commands if "mkdir -p /data/historical_outputs/coinbase_demo" in command
+                command for command in raw_ssh_commands if f"mkdir -p {remote_dir}" in command
             )
-            self.assertIn("sudo -u monte -H sh -c 'mkdir -p /data/historical_outputs/coinbase_demo'", install_cmd)
-            self.assertIn("sudo -u monte -H sh -c 'cat > /data/historical_outputs/coinbase_demo/spec.json'", install_cmd)
+            self.assertIn(f"sudo -u monte -H sh -c 'mkdir -p {remote_dir}'", install_cmd)
+            self.assertIn(f"sudo -u monte -H sh -c 'cat > {remote_dir}/spec.json'", install_cmd)
             self.assertIn("rm -rf /tmp/monte-research-", install_cmd)
             # scp uploads go only to the private staging dir, never directly into /data/historical_outputs.
             scp_uploads = [command[-1] for command in commands if command[0] == "scp" and str(command[-1]).startswith("monte@")]
@@ -355,9 +354,39 @@ class HistoricalResearchTests(unittest.TestCase):
             remote_run = next(command for command in ssh_commands if "target/release/signal_sampling" in command)
             self.assertNotIn("scripts/signal_sampling/historical_research.py prefetch", remote_run)
             self.assertIn(
-                "MARKET_DATA_ROOT=/data/market_data/tok target/release/signal_sampling --spec /data/historical_outputs/coinbase_demo/spec.json",
+                f"MARKET_DATA_ROOT=/data/market_data/tok target/release/signal_sampling --spec {remote_dir}/spec.json",
                 remote_run,
             )
+
+    def test_samplings_with_one_name_get_their_own_remote_folders(self) -> None:
+        mid = Midpoint("COINBASE.MONUSD")
+
+        def folder(name: str | None, *, start: int = 0, colo: str = "fal", **config) -> str:
+            spec = SignalSamplingSpec(
+                name=name,
+                signals=[mid],
+                output_signals=[mid],
+                samplers=[BookSampler("COINBASE.MONUSD")],
+                start_ts=start,
+                end_ts=100,
+            )
+            client = RemoteHistoricalResearchClient(
+                RemoteHistoricalResearchConfig(host="research", colo=colo, **config)
+            )
+            with patch.object(client, "_upload_remote_files", side_effect=StopIteration) as upload:
+                with self.assertRaises(StopIteration):
+                    client.sample_signals(spec, output_path="samples.csv")
+            return upload.call_args.args[1][0]
+
+        for name in ("baseline", None):
+            with self.subTest(name=name):
+                baseline = folder(name)
+                self.assertEqual(baseline, folder(name, market_data_root="/data/market_data/fal"))
+                self.assertNotEqual(baseline, folder(name, start=50))
+                self.assertNotEqual(baseline, folder(name, market_data_root="/other"))
+                self.assertNotEqual(
+                    baseline, folder(name, colo="tok", market_data_root="/data/market_data/fal")
+                )
 
     def test_remote_sampling_can_skip_prefetch(self) -> None:
         with TemporaryDirectory() as tmp:
@@ -416,9 +445,10 @@ class HistoricalResearchTests(unittest.TestCase):
                 "no prefetch runs on the host",
             )
             remote_run = next(command for command in ssh_commands if "target/release/signal_sampling" in command)
-            self.assertIn(
-                "MARKET_DATA_ROOT=/data/market_data/fal target/release/signal_sampling --spec /data/historical_outputs/coinbase_demo/spec.json",
+            self.assertRegex(
                 remote_run,
+                "MARKET_DATA_ROOT=/data/market_data/fal target/release/signal_sampling "
+                "--spec /data/historical_outputs/coinbase_demo_[0-9a-f]{15}/spec.json",
             )
 
     def test_remote_sampling_sharded_trims_overlaps_and_concatenates_csv(self) -> None:
