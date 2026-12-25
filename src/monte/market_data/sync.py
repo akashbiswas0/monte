@@ -463,6 +463,48 @@ def execute_upload_plan(
     return results
 
 
+def read_remote_manifest(
+    remote_path: str, *, rclone_bin: str = "rclone", runner: Runner | None = None
+) -> JsonObject | None:
+    """The manifest at `remote_path`, or None when the store has none there."""
+    runner = runner or _run_checked
+    try:
+        text = runner([rclone_bin, "cat", remote_path]).stdout
+    except subprocess.CalledProcessError as error:
+        if error.returncode not in (3, 4):
+            raise
+        return None
+    return json.loads(text) if text else None
+
+
+def merge_manifest(previous: JsonObject | None, added: JsonObject) -> JsonObject:
+    """`added` with the segments only `previous` lists. Raise if one overlaps
+    an added segment of its stream: replay would read those events twice."""
+    if previous is None:
+        return added
+    if previous["instrument_id"] != added["instrument_id"]:
+        raise ValueError("remote manifest instrument mismatch")
+    paths = {segment["path"] for segment in added["segments"]}
+    kept = [segment for segment in previous["segments"] if segment["path"] not in paths]
+    for segment in added["segments"]:
+        for other in kept:
+            if (
+                other["path"].rpartition("/")[0] == segment["path"].rpartition("/")[0]
+                and other["start_ns"] < segment["end_ns"]
+                and (other.get("end_ns") is None or other["end_ns"] > segment["start_ns"])
+            ):
+                raise ValueError(f"overlapping remote segment: {other['path']}")
+    segments = sorted(kept + added["segments"], key=lambda row: row["start_ns"])
+    closed = sum(bool(row.get("closed")) for row in segments)
+    return previous | dict(
+        segments=segments,
+        segment_count=len(segments),
+        closed_segment_count=closed,
+        active_segment_count=len(segments) - closed,
+        generated_at=added["generated_at"],
+    )
+
+
 def build_database_upload_plan(
     *,
     rows: list[DatabaseSegmentRow],
