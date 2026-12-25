@@ -1947,9 +1947,13 @@ class SignalViewerTests(unittest.TestCase):
     def test_cloud_fetch_reads_the_archives_the_feed_settings_select(self) -> None:
         start = 1_782_694_800_000_000_000
         viewer = "monte.signal_sampling.signal_viewer"
+        runner = mock.Mock()
+        runner.return_value.stdout = "default/\nbbo/\nexternal_default/\n"
         with (
             mock.patch(f"{viewer}._prefetch.prefetch_market_data") as fetch,
-            mock.patch(f"{viewer}._builder.build_viewer_trace", side_effect=RuntimeError("stop")),
+            mock.patch(
+                f"{viewer}._builder.build_viewer_trace", side_effect=RuntimeError("stop")
+            ) as build,
             self.assertRaisesRegex(RuntimeError, "stop"),
         ):
             build_signal_viewer(
@@ -1963,11 +1967,17 @@ class SignalViewerTests(unittest.TestCase):
                     "BINANCE.MONUSDT": {"archive_channel": "bbo"},
                 },
                 source_from_cloud=True,
+                fetch_runner=runner,
                 colo="tok",
                 remote="hetzner:team-bucket",
                 open_browser=False,
                 block=False,
             )
+        runner.assert_called_once_with([
+            "rclone", "lsf", "--dirs-only", "hetzner:team-bucket/tok/catalog/v1/COINBASE/MONUSD"
+        ])
+        settings = build.call_args.kwargs["spec_payload"]["feed_settings"]
+        self.assertEqual(settings["COINBASE.MONUSD"]["archive_channel"], "default")
         self.assertEqual(
             {call.kwargs["channel"]: call.kwargs["instruments"] for call in fetch.call_args_list},
             {
@@ -1976,6 +1986,41 @@ class SignalViewerTests(unittest.TestCase):
                 "bbo": ["BINANCE.MONUSDT"],
             },
         )
+
+    def test_cloud_fetch_resolves_external_channels_before_replay(self) -> None:
+        viewer = "monte.signal_sampling.signal_viewer"
+        instrument = "BINANCE.MONUSDT"
+        settings = {instrument: {"archive_source": "external"}}
+        start = 1_782_694_800_000_000_000
+        for listing, catalog_channel, archive_channel, error in (
+            ("default/\nbbo/\n", "bbo", "bbo", None),
+            ("external_external_bbo/\n", "external_external_bbo", "external_bbo", None),
+            ("default/\n", None, None, "no external archive"),
+            ("bbo/\ntrades/\n", None, None, "set archive_channel"),
+        ):
+            runner = mock.Mock()
+            runner.return_value.stdout = listing
+            with (
+                self.subTest(listing=listing),
+                mock.patch(f"{viewer}._prefetch.prefetch_market_data") as fetch,
+                mock.patch(
+                    f"{viewer}._builder.build_viewer_trace", side_effect=RuntimeError("stop")
+                ) as build,
+            ):
+                with self.assertRaisesRegex(ValueError if error else RuntimeError, error or "stop"):
+                    build_signal_viewer(
+                        [instrument], [Midpoint(instrument)], start, start + 60_000_000_000,
+                        feed_settings=settings, colo="tok", remote="hetzner:team-bucket",
+                        fetch_runner=runner, open_browser=False, block=False,
+                    )
+                self.assertNotIn("archive_channel", settings[instrument])
+                if error:
+                    fetch.assert_not_called()
+                    build.assert_not_called()
+                else:
+                    self.assertEqual(fetch.call_args.kwargs["channel"], catalog_channel)
+                    replay = build.call_args.kwargs["spec_payload"]["feed_settings"]
+                    self.assertEqual(replay[instrument]["archive_channel"], archive_channel)
 
     def test_signal_viewer_validates_host_origin_and_sets_security_headers(
         self,
