@@ -124,7 +124,7 @@ Shutdown:
 
 ### API key permissions
 
-Grant *Query Funds*, *Query Open Orders & Trades*, *Query Closed Orders & Trades*, and *Create & Modify Orders* / *Cancel & Close Orders*.
+Grant *Query Funds*, *Query Open Orders & Trades*, *Query Closed Orders & Trades*, *Create & Modify Orders* / *Cancel & Close Orders*, and *Access WebSocket API* (for `GetWebSocketsToken`).
 
 ## Implementation Notes
 
