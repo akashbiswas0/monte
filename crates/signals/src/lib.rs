@@ -335,7 +335,9 @@ impl SignalRegistry {
         registry.register("TimeClock", build_time_clock_signal);
         registry.register("EMA", build_ema_signal);
         registry.register("WeightedEMA", build_weighted_ema_signal);
+        registry.register_factory::<signals::EwCovarianceFactory>("EWCovariance");
         registry.register_factory::<BollingerBandFactory>("BollingerBand");
+        registry.register_factory::<signals::RollingRankFactory>("RollingRank");
         registry.register("VolumeClockedEMA", build_volume_clocked_ema_signal);
         registry.register("Expression", build_expression_signal);
         registry.register("Accumulator", build_accumulator_signal);

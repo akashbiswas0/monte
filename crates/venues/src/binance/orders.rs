@@ -28,7 +28,7 @@ use super::Category;
 use super::signing::BinanceSigner;
 use super::units::OrderUnits;
 use crate::recovery::live::LiveOrder;
-use crate::worker::VenueEvent;
+use crate::worker::{Stamp, VenueEvent};
 use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionError, FillLiquidity, OrderEvent, RejectReason,
@@ -210,6 +210,47 @@ impl BinanceOrders {
         self.orders.values().any(|order| !order.live.complete())
     }
 
+    /// USD-M shares the ended parent's ID. On Spot, STOP_ON_FAILURE rules
+    /// out a replacement only if the parent filled in full. A cancellation
+    /// may instead be the first half of a successful cancel-replace.
+    pub(crate) fn settle_orphaned_modify_children(&mut self, now_ns: Timestamp) -> Vec<VenueEvent> {
+        let orphaned: Vec<(InternalOrderId, InternalOrderId)> = self
+            .orders
+            .values()
+            .filter_map(|parent| {
+                let child_id = parent.pending_replace.as_ref()?;
+                let child = self.orders.get(child_id)?;
+                (!child.live.accepted()
+                    && !child.live.complete()
+                    && match self.category {
+                        Category::Perp => parent.live.complete(),
+                        Category::Spot => {
+                            parent.live.executed() == parent.live.quantity()
+                                || parent.live.reported() == parent.live.quantity()
+                        }
+                    })
+                    .then(|| (parent.live.id().clone(), child_id.clone()))
+            })
+            .collect();
+        let mut events = Vec::new();
+        for (parent_id, child_id) in orphaned {
+            if let Some(parent) = self.orders.get_mut(&parent_id) {
+                parent.pending_replace = None;
+            }
+            if let Some(child) = self.orders.get_mut(&child_id) {
+                child.placing = false;
+                if let Err(error) = child.live.reject(
+                    RejectReason::ReplacedOrderGone,
+                    Stamp::Local(now_ns),
+                    &mut events,
+                ) {
+                    self.needs_recovery = Some(error.to_string());
+                }
+            }
+        }
+        events
+    }
+
     pub(crate) fn open_order_client_ids(&self) -> Vec<(InternalOrderId, String, Option<u64>)> {
         // On USD-M, an in-flight `order.modify` shares the parent's
         // `clientOrderId`. Query only the parent during recovery so we never
@@ -226,9 +267,16 @@ impl BinanceOrders {
                     .then_some(child_id)
             })
             .collect();
-        self.orders
+        let mut open: Vec<_> = self.orders
             .values()
             .filter(|order| !order.live.complete() && !shadowed_children.contains(order.live.id()))
+            .collect();
+        if self.category == Category::Spot {
+            // A missing child aborts this sweep. Read its parent first so a
+            // full execution can rule out the child on the next sweep.
+            open.sort_unstable_by_key(|order| order.pending_replace.is_none());
+        }
+        open.into_iter()
             .map(|order| {
                 (
                     order.live.id().clone(),
