@@ -189,11 +189,6 @@ impl OrderUnits {
         lots as f64 * self.base_lot_step()
     }
 
-    /// Parse a wire `px` string into integer ticks.
-    pub fn parse_wire_price(&self, text: &str) -> Result<u64, String> {
-        self.tick.parse_units(text)
-    }
-
     /// Parse a wire `sz` / `fillSz` / `accFillSz` string into integer lots.
     pub fn parse_wire_lots(&self, text: &str) -> Result<u64, String> {
         self.lot.parse_units(text)

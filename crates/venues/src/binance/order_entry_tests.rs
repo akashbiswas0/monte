@@ -1145,12 +1145,25 @@ fn reconnect_recovery_settles_fills_and_confirms_position() {
     ));
     assert!(venue.check_health().is_ok());
 
-    // Can still trade after recovery
-    venue
-        .submit(submit("r2", "BINANCE.BTCUSDTP", Side::Sell, 81000.0, 0.01, false))
-        .unwrap();
-    let evs2 = wait_for_events(&mut venue, 1);
-    assert!(matches!(&evs2[0], OrderEvent::Accepted { internal_order_id, .. } if internal_order_id.as_str() == "r2"));
+    // Can still trade after recovery. The fill is reported before recovery has
+    // checked the position, and submits are refused until it has.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    for attempt in 2.. {
+        let id = format!("r{attempt}");
+        venue
+            .submit(submit(&id, "BINANCE.BTCUSDTP", Side::Sell, 81000.0, 0.01, false))
+            .unwrap();
+        let events = wait_for_events(&mut venue, 1);
+        match events.as_slice() {
+            [OrderEvent::Accepted { internal_order_id, .. }] => {
+                assert_eq!(internal_order_id.as_str(), id);
+                break;
+            }
+            [OrderEvent::Rejected { reason: RejectReason::Reconnecting(_), .. }]
+                if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => panic!("{events:?}"),
+        }
+    }
 }
 
 #[test]
@@ -2106,6 +2119,21 @@ fn recovery_ends_an_order_a_hidden_modify_shrank_and_filled() {
     assert!(!orders.has_open_orders());
 }
 
+/// The order filled while its modify was unanswered. Both share one client ID,
+/// so looking the modify up would only find the filled order again.
+#[test]
+fn recovery_rejects_a_modify_whose_order_already_filled() {
+    let (mut orders, cloid, _) = perp_orders_with_modify_in_flight(0.010, 0.010);
+    let update = perp_update(&cloid, "TRADE", "FILLED", "0.010", "0.010", "0.010", 401);
+    let filled = orders.on_perp_stream_event(&update, 4_000).unwrap();
+    assert_eq!(summary(&filled), ["Filled p1 0.010 left_book=true"]);
+    orders.clear_inflight();
+    let events = orders.settle_orphaned_modify_children(5_000);
+    assert_eq!(summary(&events), ["Rejected p2 ReplacedOrderGone"]);
+    assert!(orders.open_order_client_ids().is_empty());
+    assert!(!orders.has_open_orders());
+}
+
 /// A modify that grew the order went through during a disconnect. The order
 /// query shows a total only the modify could set, so the order is the child's
 /// before trade settlement, and fills past the parent's size land on it.
@@ -2160,6 +2188,58 @@ fn spot_orders_machine() -> super::orders::BinanceOrders {
         signer,
         99,
     )
+}
+
+#[test]
+fn spot_recovery_rules_out_a_replacement_only_after_a_full_fill() {
+    for outcome in ["stream", "FILLED", "CANCELED"] {
+        let mut orders = spot_orders_machine();
+        let instrument = "BINANCE.BTCUSDT";
+        let place = orders.prepare_submit(
+            &submit("p1", instrument, Side::Buy, 80000., 0.010, false),
+            1000, 1_700_000_000_000,
+        ).unwrap();
+        let place: Value = serde_json::from_str(&place.payload).unwrap();
+        let ack = json!({"id":place["id"],"status":200,"result":{"orderId":500}});
+        orders.on_ws_reply(&ack, 2000).unwrap();
+        orders.prepare_replace(
+            &ReplaceOrderRequest {
+                cancel: cancel("p1", instrument, Side::Buy),
+                submit: submit("p2", instrument, Side::Buy, 80010., 0.010, false),
+            },
+            3000, 1_700_000_000_001,
+        ).unwrap();
+        if outcome == "stream" {
+            let trade = json!({
+                "e":"executionReport","s":"BTCUSDT","c":place["params"]["newClientOrderId"],
+                "i":500,"x":"TRADE","X":"FILLED","l":"0.010","L":"80000.0",
+                "z":"0.010","n":"0","N":"USDT","m":true,"t":101,"T":1_700_000_000_010u64
+            });
+            orders.on_spot_stream_event(&trade, 4000).unwrap();
+        }
+        orders.clear_inflight();
+        if outcome != "stream" {
+            let open = orders.open_order_client_ids();
+            assert_eq!(open[0].0.as_str(), "p1");
+            let executed = if outcome == "FILLED" { 10 } else { 0 };
+            let status = rest_status(outcome, "0.010", executed);
+            orders.resolve_rest_status(&open[0].0, &status, 5000).unwrap();
+            if outcome == "CANCELED" {
+                orders.settle_order(&open[0].0, &status, 5500);
+                assert!(orders.settle_orphaned_modify_children(6000).is_empty());
+                assert_eq!(orders.open_order_client_ids()[0].0.as_str(), "p2");
+                continue;
+            }
+        }
+        let events = orders.settle_orphaned_modify_children(6000);
+        assert_eq!(summary(&events), ["Rejected p2 ReplacedOrderGone"]);
+        if outcome == "FILLED" {
+            let mut fill = rest_trade(101, "0.010");
+            fill.price = 80000.;
+            orders.settle_trades(&[fill], 7000).unwrap();
+        }
+        assert!(!orders.has_open_orders());
+    }
 }
 
 #[test]

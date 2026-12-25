@@ -422,7 +422,7 @@ impl OkxOrders {
         }
 
         let cl_ord_id = item["clOrdId"].as_str().unwrap_or("");
-        let before_amend = self.shows_amend(cl_ord_id, item) == Some(false);
+        let before_amend = self.before_amend(cl_ord_id, item);
         self.apply_status(cl_ord_id, item, super::Source::Push, now, events)?;
         if !self.awaiting_amend(cl_ord_id) {
             self.retry_deferred_cancel(cl_ord_id);
