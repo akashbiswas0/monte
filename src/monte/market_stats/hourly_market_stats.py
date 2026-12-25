@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import csv
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 import json
 from pathlib import Path
 import subprocess
@@ -322,6 +323,7 @@ def compute_daily_hourly_market_stats(
             signal_sampling_binary_path=signal_sampling_binary_path,
         )
     )
+    failures: list[InstrumentStatsFailure] = []
     if fetch:
         # One fetch covers every hour's replay, warmup included. The warmup
         # reaches into the previous day, so fetch only the segments that
@@ -329,20 +331,37 @@ def compute_daily_hourly_market_stats(
         # more window before the first replay holds the book image that seeds
         # it, which an on-chain recorder writes just after a minute boundary.
         fetch_start_ns = start_ns - warmup_ns - SEED_WINDOW_NS
-        client.prefetch(
-            list(selected_instruments),
-            start=fetch_start_ns,
-            end=end_ns,
-            execute=True,
-            refresh_manifest=refresh_manifest,
-            runner=fetch_runner,
-            segment_window_start=fetch_start_ns,
-            segment_window_end=end_ns,
-        )
+        for instrument in selected_instruments:
+            prefetch = partial(
+                client.prefetch,
+                [instrument],
+                execute=True,
+                refresh_manifest=refresh_manifest,
+                runner=fetch_runner,
+                segment_window_start=fetch_start_ns,
+                segment_window_end=end_ns,
+            )
+            try:
+                # A market's first day has no day before it to warm up on.
+                prefetch(start=fetch_start_ns, end=start_ns, ignore_missing_manifest=True)
+                prefetch(start=start_ns, end=end_ns)
+            except Exception as error:
+                if not keep_going:
+                    raise
+                failures.append(
+                    InstrumentStatsFailure(
+                        instrument, f"{instrument} fetch: {failure_detail(error)}"
+                    )
+                )
 
-    tasks = [(instrument, hour) for instrument in selected_instruments for hour in range(DAY_HOURS)]
+    unfetched = {failure.instrument for failure in failures}
+    tasks = [
+        (instrument, hour)
+        for instrument in selected_instruments
+        if instrument not in unfetched
+        for hour in range(DAY_HOURS)
+    ]
     rows: dict[tuple[str, int], HourlyMarketStatsRow] = {}
-    failures: list[InstrumentStatsFailure] = []
     with (
         tempfile.TemporaryDirectory(prefix="monte-hourly-market-stats-") as tmpdir,
         ThreadPoolExecutor(max_workers=jobs) as executor,
@@ -662,8 +681,8 @@ def arg_parser() -> argparse.ArgumentParser:
         "--keep-going",
         action="store_true",
         help=(
-            "skip an instrument-hour whose replay fails, write the others, and exit 1; "
-            "without it the first failure aborts the whole day"
+            "skip an instrument whose fetch fails or an instrument-hour whose replay fails, "
+            "write the others, and exit 1; without it the first failure aborts the whole day"
         ),
     )
     parser.add_argument("--output", help="write results to this file instead of stdout")

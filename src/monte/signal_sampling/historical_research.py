@@ -206,6 +206,7 @@ class HistoricalResearchClient:
         segment_window_start: str | int | None = None,
         segment_window_end: str | int | None = None,
         require_end_coverage: bool = False,
+        ignore_missing_manifest: bool = False,
     ) -> list[FetchPlan]:
         """Fetch the day partitions `start` to `end` touch. With a segment
         window, fetch only the segments that overlap it, not whole days."""
@@ -238,6 +239,7 @@ class HistoricalResearchClient:
                         runner=runner,
                         segment_window_start=segment_window_start,
                         segment_window_end=segment_window_end,
+                        ignore_missing_manifest=ignore_missing_manifest,
                     )
                 )
             if eligible:
@@ -274,6 +276,7 @@ class HistoricalResearchClient:
                 runner=runner,
                 segment_window_start=segment_window_start,
                 segment_window_end=segment_window_end,
+                ignore_missing_manifest=ignore_missing_manifest,
             )
         if (
             fallback_store is not None
