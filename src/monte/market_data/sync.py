@@ -391,8 +391,11 @@ def execute_upload_plan(
     upload_state: UploadState | None = None,
     upload_state_path: str | Path | None = None,
     flush_interval: int = DEFAULT_UPLOAD_STATE_FLUSH_INTERVAL,
+    keep_published: bool = False,
 ) -> list[subprocess.CompletedProcess[str]]:
     """Execute upload actions, checkpointing upload_state every `flush_interval` segments.
+
+    With `keep_published`, a manifest keeps the segments the remote one lists by then.
 
     Python exceptions flush pending state in `finally:` without masking the primary
     error. Hard termination (`SIGTERM`/`SIGKILL`) can lose up to `flush_interval - 1`
@@ -433,7 +436,13 @@ def execute_upload_plan(
                         raise ValueError("manifest action missing partition")
                     tmp_path = resolve_contained_path(tmp_root, f"{action.partition}/manifest.json")
                     tmp_path.parent.mkdir(parents=True, exist_ok=True)
-                    tmp_path.write_bytes(_manifest_bytes(plan.manifest_payloads[action.partition]))
+                    payload = plan.manifest_payloads[action.partition]
+                    if keep_published:
+                        remote = read_remote_manifest(
+                            action.remote_path, rclone_bin=rclone_bin, runner=runner
+                        )
+                        payload = merge_manifest(remote, payload)
+                    tmp_path.write_bytes(_manifest_bytes(payload))
                     results.append(
                         runner([rclone_bin, "copyto", str(tmp_path), action.remote_path])
                     )

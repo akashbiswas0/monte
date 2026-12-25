@@ -577,9 +577,12 @@ class MarketDataBackfillTests(unittest.TestCase):
             remote = root / "remote"
             hour = 3_600_000_000_000
             midnight = 1_796_083_200_000_000_000
+            during_the_next_copy = []
 
             def rclone(argv: list[str]) -> subprocess.CompletedProcess[str]:
                 source = Path(argv[2])
+                if source.suffix == ".avro" and during_the_next_copy:
+                    during_the_next_copy.pop()()
                 if argv[1] == "cat":
                     if not source.exists():
                         raise subprocess.CalledProcessError(4, argv)
@@ -634,6 +637,10 @@ class MarketDataBackfillTests(unittest.TestCase):
                     backfill("third", 0.5, 1.5)
                 self.assertEqual(listed_hours(), [(0, 1), (1, 2), (2, 3)])
                 self.assertEqual(len(list(remote.rglob("*.avro"))), 3)
+
+                during_the_next_copy.append(lambda: backfill("fourth", 4, 5))
+                backfill("second", 3, 4)
+                self.assertEqual(listed_hours(), [(0, 1), (1, 2), (2, 3), (3, 4), (4, 5)])
 
     def test_tardis_cli_plan_outputs_json(self) -> None:
         with TemporaryDirectory() as tmp:

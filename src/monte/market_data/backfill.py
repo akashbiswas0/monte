@@ -529,13 +529,16 @@ def execute_backfill_plan(
                 catalog_root=plan.request.catalog_root,
                 store=store,
             )
-            # This tree can hold part of a day: a fetched window, or one of several backfills.
+            # Refuse an overlap before anything is uploaded.
             for partition, local in upload_plan.manifest_payloads.items():
                 remote = read_remote_manifest(
                     store.catalog_path(partition), rclone_bin=plan.request.rclone_bin
                 )
-                upload_plan.manifest_payloads[partition] = merge_manifest(remote, local)
-            execute_upload_plan(upload_plan, rclone_bin=plan.request.rclone_bin)
+                merge_manifest(remote, local)
+            # This tree can hold part of a day: a fetched window, or one of several backfills.
+            execute_upload_plan(
+                upload_plan, rclone_bin=plan.request.rclone_bin, keep_published=True
+            )
             uploaded_actions = len(upload_plan.actions)
 
     return BackfillResult(
