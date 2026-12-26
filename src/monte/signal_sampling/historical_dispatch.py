@@ -198,7 +198,11 @@ def build_signal_sampling_plan(
         instrument,
         start_ns,
         end_ns,
-        {"spec": spec, "init_lookback_seconds": init_lookback_seconds},
+        {
+            "spec": spec,
+            "init_lookback_seconds": init_lookback_seconds,
+            "colo": config.colo,
+        },
     )
 
     counts_by_server = {server.name: 0 for server in config.servers}

@@ -116,11 +116,10 @@ class HistoricalDispatchTests(unittest.TestCase):
             )
 
     def test_different_jobs_of_one_window_write_different_files(self) -> None:
-        config = DispatchConfig.from_dict(
-            {"colo": "fal", "servers": [{"name": "s1", "market_data_root": "/data/market_data"}]}
-        )
-
-        def output_path(lookback_seconds: int = 0, **changes) -> str:
+        def output_path(lookback_seconds: int = 0, colo: str = "fal", **changes) -> str:
+            config = DispatchConfig.from_dict(
+                {"colo": colo, "servers": [{"name": "s1", "market_data_root": "/data/market_data"}]}
+            )
             plan = build_signal_sampling_plan(
                 config=config,
                 spec={
@@ -143,6 +142,7 @@ class HistoricalDispatchTests(unittest.TestCase):
             output_path(signals=[midpoint]),
             output_path(samplers=[{"type": "TimeSampler", "interval_seconds": 1}]),
             output_path(lookback_seconds=60),
+            output_path(colo="nrt"),
         ]
         self.assertEqual(len(set(paths)), len(paths), paths)
         self.assertEqual(output_path(), paths[0])
