@@ -2,9 +2,9 @@
 //! change in ownership before attributing trades and retain the final
 //! cumulative quantity even if the next fill-history request fails.
 use super::replies::{classify_async_amend_failure, post_only_cancel_reason};
-use super::{OkxOrders, fatal, parse_ms, parse_side};
+use super::{OkxOrders, fatal, parse_ms, parse_positive_f64, parse_side};
 use crate::worker::{Stamp, VenueEvent};
-use monte_core::Timestamp;
+use monte_core::{Side, Timestamp};
 use monte_execution::{ExecutionError, RejectReason};
 use serde_json::Value;
 
@@ -204,6 +204,70 @@ impl OkxOrders {
         }
         self.finish(cl_ord_id, at, events);
         Ok(())
+    }
+
+    /// Settle an order from recovery's REST reads: its status, then the fills
+    /// the stream missed. `fills` is `None` when that request failed.
+    pub(crate) fn settle_order(
+        &mut self,
+        cl_ord_id: &str,
+        item: &Value,
+        fills: Option<&[Value]>,
+        now: Timestamp,
+        events: &mut Vec<VenueEvent>,
+    ) -> Result<(), ExecutionError> {
+        if self.awaiting_amend(cl_ord_id)
+            && !self.settle_before_amend(cl_ord_id, item, fills, now, events)?
+        {
+            return Ok(());
+        }
+        self.apply_status(cl_ord_id, item, Source::Snapshot, now, events)?;
+        if self.awaiting_amend(cl_ord_id) {
+            return Ok(());
+        }
+        self.settle_fills(cl_ord_id, fills.unwrap_or_default(), now, events)
+    }
+
+    /// After an amend to a tighter limit (a lower buy or higher sell), the new
+    /// order would refuse fills from before it, so book them on the old one.
+    /// `false` while the history may still lack one of them.
+    fn settle_before_amend(
+        &mut self,
+        cl_ord_id: &str,
+        item: &Value,
+        fills: Option<&[Value]>,
+        now: Timestamp,
+        events: &mut Vec<VenueEvent>,
+    ) -> Result<bool, ExecutionError> {
+        let order = &self.orders[cl_ord_id];
+        let side = order.live.side();
+        let limit = parse_positive_f64(&order.pending_amend.as_ref().unwrap().new_price, "px")?;
+        let worse = |price: f64| match side {
+            Side::Buy => price > limit,
+            Side::Sell => price < limit,
+        };
+        if !worse(parse_positive_f64(&order.price, "px")?) {
+            return Ok(true);
+        }
+        let Some(fills) = fills else {
+            return Ok(false);
+        };
+        let lots = |size: &Value| self.units.parse_wire_lots(size.as_str().unwrap_or("0"));
+        let mut known = order.live.executed();
+        let mut before = fills.len();
+        for (index, fill) in fills.iter().enumerate().rev() {
+            if !self.seen_fills.contains(fill["tradeId"].as_str().unwrap_or("")) {
+                known += lots(&fill["fillSz"]).map_err(fatal)?;
+            }
+            if worse(parse_positive_f64(fill["fillPx"].as_str().unwrap_or(""), "fillPx")?) {
+                before = index;
+            }
+        }
+        if known < lots(&item["accFillSz"]).unwrap_or(0) {
+            return Ok(false);
+        }
+        self.settle_fills(cl_ord_id, &fills[before..], now, events)?;
+        Ok(true)
     }
 
     /// Apply any missed fills from `GET /api/v5/trade/fills` for `cl_ord_id`

@@ -358,6 +358,16 @@ impl OkxOrders {
     ) -> Result<(), ExecutionError> {
         let order = self.orders.get_mut(cl_ord_id).unwrap();
         let amend = order.pending_amend.as_ref().unwrap();
+        // Amended to no more than its filled size, the order ended.
+        if order
+            .live
+            .amend_total()
+            .is_some_and(|total| total <= order.live.executed())
+        {
+            let req_id = amend.req_id.clone();
+            self.reject_amend(cl_ord_id, &req_id, RejectReason::ReplacedOrderGone, at, events);
+            return Ok(());
+        }
         let parent_id = order.live.id().clone();
         self.ledger
             .accept_amend(&mut order.live, &amend.change, cl_ord_id, at, events)?;

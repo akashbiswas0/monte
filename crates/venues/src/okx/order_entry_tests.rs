@@ -2213,3 +2213,117 @@ fn late_order_reports_check_the_closed_total_and_exchange_time() {
     );
     assert!(orders.on_message(&update("live", "0", "31"), 5).is_err());
 }
+
+/// An amend tightened the limit during a disconnect, after fills at the old
+/// limit. The order manager refuses a fill worse than its order's limit.
+#[test]
+fn recovery_splits_fills_around_an_amend_that_tightened_the_limit() {
+    use monte_actors::OrderIntent;
+    use monte_execution::{OrderManager, OrderRequest};
+
+    let old = "95000";
+    for (side, new) in [(Side::Buy, "94000"), (Side::Sell, "96000")] {
+        // (missed fills as (price, size), final state, new total, lots booked
+        // on the parent and the child)
+        for (missed, state, total, on_parent, on_child) in [
+            (vec![(old, "0.001")], "canceled", "0.003", 10, 0),
+            (vec![(old, "0.001"), (new, "0.002")], "filled", "0.003", 10, 20),
+            (vec![(new, "0.001")], "canceled", "0.003", 0, 10),
+            // A price improvement before a fill at the old limit is also old.
+            (vec![(new, "0.001"), (old, "0.001")], "canceled", "0.003", 20, 0),
+            // The fills used up the smaller total, so no child ever rested.
+            (vec![(old, "0.001")], "filled", "0.001", 10, 0),
+        ] {
+            let case = format!("{side:?} {missed:?} {total}");
+            let instrument = InstrumentId::from("OKX.BTCUSDT");
+            let mut manager = OrderManager::new("s");
+            let mut orders = OkxOrders::new(instrument.clone(), btc_spot_units(), 42);
+            let OrderRequest::Submit(place) = manager
+                .apply_intents(
+                    [OrderIntent::SubmitLimit {
+                        actor_id: "quoter".into(),
+                        instrument: instrument.clone(),
+                        side,
+                        price: 95_000.0,
+                        quantity: 0.003,
+                        post_only: true,
+                    }],
+                    1,
+                )
+                .unwrap()
+                .remove(0)
+            else {
+                panic!("expected a submit")
+            };
+            let parent = place.internal_order_id.clone();
+            orders.queue_submit(place).unwrap();
+            orders.next_post().unwrap();
+            let client = orders.open_cl_ord_ids().pop().unwrap();
+            let live = json!({"state":"live","ordId":"oid","accFillSz":"0"});
+            let mut events = vec![];
+            orders
+                .apply_status(&client, &live, Source::Push, 2, &mut events)
+                .unwrap();
+            for event in events {
+                manager.apply_order_event(event.event).unwrap();
+            }
+            let OrderRequest::Replace(amend) = manager
+                .apply_intents(
+                    [OrderIntent::ModifyLimit {
+                        actor_id: "quoter".into(),
+                        instrument,
+                        side,
+                        price: new.parse().unwrap(),
+                        quantity: total.parse().unwrap(),
+                    }],
+                    3,
+                )
+                .unwrap()
+                .remove(0)
+            else {
+                panic!("expected a replace")
+            };
+            let child = amend.submit.internal_order_id.clone();
+            orders.queue_replace(amend, 3).unwrap();
+            orders.next_post().unwrap();
+            orders.clear_queues_on_disconnect(4);
+
+            // OKX returns fills newest-first.
+            let fills: Vec<_> = missed
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(id, (price, size))| {
+                    json!({"tradeId":id.to_string(),"side":side.as_str(),"fillPx":price,
+                        "fillSz":size,"fee":"0","execType":"M"})
+                })
+                .collect();
+            let filled = btc_spot_units().format_lots(on_parent + on_child);
+            let status = json!({"ordId":"oid","state":state,"px":new,"sz":total,"accFillSz":filled});
+
+            // The first read lacks the oldest fill, so it settles nothing.
+            let mut events = vec![];
+            for page in [None, Some(&fills[..fills.len() - 1])] {
+                orders
+                    .settle_order(&client, &status, page, 5, &mut events)
+                    .unwrap();
+                assert!(events.is_empty(), "{case}: {events:?}");
+            }
+            orders
+                .settle_order(&client, &status, Some(&fills), 6, &mut events)
+                .unwrap();
+            for event in events {
+                manager
+                    .apply_order_event(event.event)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+            }
+            for (id, lots) in [(&parent, on_parent), (&child, on_child)] {
+                let order = manager.live_order(id).unwrap();
+                let booked = (order.filled_quantity * 10_000.0).round() as u64;
+                assert_eq!(booked, lots, "{case} {id}");
+                assert!(!order.is_open(), "{case} {id} {:?}", order.status);
+            }
+            assert!(orders.ledger.settled(), "{case}");
+        }
+    }
+}
