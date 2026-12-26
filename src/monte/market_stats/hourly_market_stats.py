@@ -138,7 +138,8 @@ class DailyHourlyMarketStatsResult:
     end_ns: int
     instruments: tuple[str, ...]
     rows: tuple[HourlyMarketStatsRow, ...]
-    # Instrument-hours skipped under `keep_going`; their rows are absent.
+    # Instruments (`hour` is None) and instrument-hours skipped under
+    # `keep_going`; their rows are absent.
     failures: tuple[InstrumentStatsFailure, ...] = ()
 
     def to_dict(
@@ -345,6 +346,17 @@ def compute_daily_hourly_market_stats(
                 # A market's first day has no day before it to warm up on.
                 prefetch(start=fetch_start_ns, end=start_ns, ignore_missing_manifest=True)
                 prefetch(start=start_ns, end=end_ns)
+                # A failed manifest export looks the same as a first day from
+                # here, so log it either way.
+                day_before = client.partitions_for_range(
+                    [instrument], start=fetch_start_ns, end=start_ns
+                )[-1]
+                if not (Path(client.config.catalog_root) / day_before / "manifest.json").exists():
+                    print(
+                        f"hourly-market-stats: no manifest for {day_before}; "
+                        f"{instrument} starts the day without warmup",
+                        file=sys.stderr,
+                    )
             except Exception as error:
                 if not keep_going:
                     raise

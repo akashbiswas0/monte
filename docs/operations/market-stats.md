@@ -262,7 +262,8 @@ Signals:
 - Depth spreads require enough displayed notional on both sides; invalid samples
   are excluded, and an hour with no valid samples is `NULL`.
 - With `--fetch`, the job fetches the full day's segments (including pre-midnight
-  warmup) once. A market's first day has no warmup to fetch.
+  warmup) once. A market's first day has no warmup to fetch; the job logs
+  that and continues.
 
 ## Dashboard
 
@@ -277,6 +278,7 @@ renders it at `/stats`. See [Dashboard](dashboard.md) for configuration.
 | `signal_sampling` cannot find data | Pass `--fetch --refresh-manifest` or run on a host with local segments. |
 | Fetching job gave up waiting for uploads | Journal reports how many segments remain un-uploaded. Check `monte-catalog-upload.service` on the recording host, then rerun the date. |
 | Service exited nonzero | Search journal for `hourly-market-stats: skipped`; each line names the instrument, the hour or `fetch`, and the error/file. |
+| Journal says `no manifest for ...` | Expected on a market's first day. If every market logs it, the previous day's manifests never reached object storage: check `monte-manifest-export.service` on the recording host, export that date, then rerun. |
 | Database upload failed | Rerun `hourly_market_stats_db.py upsert` against the CSV already written in `output_root`. |
 | Dashboard `/stats` is empty | Confirm `hourly_market_stats` exists in Postgres and has rows for the selected date/instrument. |
 

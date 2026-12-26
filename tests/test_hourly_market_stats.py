@@ -243,7 +243,17 @@ class HourlyMarketStatsTests(unittest.TestCase):
                 root / f"catalog/BYBIT/BTCUSDT/default/{DAY.isoformat()}/manifest.json", []
             )
 
-            self.assertEqual(len(compute(root, fake, ["BYBIT.BTCUSDT"], **fetch).rows), 24)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(len(compute(root, fake, ["BYBIT.BTCUSDT"], **fetch).rows), 24)
+            self.assertIn("no manifest for BYBIT/BTCUSDT/default/2026-06-20", stderr.getvalue())
+
+            write_manifest(root / "catalog/BYBIT/BTCUSDT/default/2026-06-20/manifest.json", [])
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                self.assertEqual(len(compute(root, fake, ["BYBIT.BTCUSDT"], **fetch).rows), 24)
+            self.assertEqual(stderr.getvalue(), "")
+
             with self.assertRaises(subprocess.CalledProcessError):
                 compute(root, fake, ["KURU1.MONUSDC"], **fetch)
 
