@@ -97,8 +97,11 @@ day's remote manifest, the list of segments that downloads read:
   part of the same time range under another file name, nothing is promoted or
   uploaded. For example, 10:30-11:30 is refused when 10:00-11:00 is listed.
   `--overwrite` does not change this.
-- **If an upload fails partway, run the same window again** with `--overwrite`.
-  A later backfill of another window does not upload the missing segments.
+- **If an upload fails partway, delete that run's staging directory,** then run
+  the same window again with `--overwrite`. The directory is the parent of
+  `staging_market_data_root` in the `plan` output. The writer refuses to replace
+  the finished files in it, and `--overwrite` applies only to promotion. A later
+  backfill of another window does not upload the missing segments.
 - **Upload to one market and day from one host at a time.** If two hosts write
   the same manifest at the same moment, one host's segments can be left out.
 
