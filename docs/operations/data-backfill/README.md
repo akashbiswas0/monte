@@ -88,9 +88,19 @@ markets to record, by native ID. There is no "all".
 6. Update metadata and upload the finalized files.
 
 `backfill.py` supervises staging, finalization, and promotion. Run its `plan`
-command to inspect paths before `run`. With `--remote`, it keeps the segments
-each remote manifest already lists, and uploads nothing if one overlaps a
-local segment.
+command to inspect paths before `run`.
+
+With `--remote`, `run` uploads only the segments it wrote and adds them to each
+day's remote manifest, the list of segments that downloads read:
+
+- **An overlap stops the run.** If the manifest already lists a segment covering
+  part of the same time range under another file name, nothing is promoted or
+  uploaded. For example, 10:30-11:30 is refused when 10:00-11:00 is listed.
+  `--overwrite` does not change this.
+- **If an upload fails partway, run the same window again** with `--overwrite`.
+  A later backfill of another window does not upload the missing segments.
+- **Upload to one market and day from one host at a time.** If two hosts write
+  the same manifest at the same moment, one host's segments can be left out.
 
 ## Venue Summary
 
