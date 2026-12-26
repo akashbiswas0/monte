@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
 from typing import Any
 
@@ -32,6 +33,14 @@ def _directory_lock(path: Path, *, exclusive: bool = False) -> Iterator[None]:
         yield
     finally:
         os.close(fd)
+
+
+def file_stamp(path: Path) -> dict[str, int]:
+    """Identify a staged file across rename, including same-size replacements."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        raise ValueError(f"missing or empty sampling file: {path}")
+    return {"inode": info.st_ino, "size": info.st_size, "mtime_ns": info.st_mtime_ns}
 
 
 @dataclass(frozen=True)
@@ -151,16 +160,21 @@ def _read_schema(path: Path) -> list[tuple[str, str]]:
     return [(column["name"], column["type"]) for column in columns]
 
 
-def is_complete_npy_output(path: Path) -> bool:
+def npy_output_stamp(path: Path) -> dict[str, dict[str, int]] | None:
+    """Check every required file under the same lock, without loading arrays."""
     try:
         with _directory_lock(path):
             kinds = {kind for _, kind in _read_schema(path)}
-            names = [*_ALWAYS]
+            names = [COLUMNS_FILENAME, *_ALWAYS]
             names += _FOR_INTEGERS if "integer" in kinds else ()
             names += _FOR_TEXT if "text" in kinds else ()
-            return all((path / name).is_file() for name in names)
+            return {name: file_stamp(path / name) for name in names}
     except (OSError, ValueError, KeyError, TypeError):
-        return False
+        return None
+
+
+def is_complete_npy_output(path: Path) -> bool:
+    return npy_output_stamp(path) is not None
 
 
 def publish_npy_output(staged: Path, output_path: Path) -> None:

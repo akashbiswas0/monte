@@ -108,13 +108,18 @@ result = SignalSampling.run_many([spec, deep_spec], env={"MARKET_DATA_ROOT": mar
 depth_csv, deep_csv = result.output_paths
 ```
 
-Python checks the usual sampling cache for each spec under `SIGNAL_SAMPLING_ROOT`
-and sends only cache misses to Rust. Explicit output paths always run. A table
-that another run has replaced, such as a remote run with the same name, is
-sampled again.
-If every spec is cached, Python skips replay. The `output_paths` tuple contains
-one final CSV path per input spec in order, including cache hits. Set
-`SIGNAL_SAMPLING_ROOT` to a nonempty directory path for managed outputs.
+Python checks the sampling cache under `SIGNAL_SAMPLING_ROOT` and sends
+only cache misses to Rust. If every spec is cached, Python skips replay.
+The `output_paths` tuple contains one CSV file or NumPy directory per input
+spec in order, including cache hits.
+
+An explicit output path always runs. If it, a remote download, or another
+run replaces a cached table, the next local request checks the file identity,
+size, and modification time of the CSV or every required NumPy file and
+resamples on a mismatch. Use distinct names to keep both results available.
+A returned path can point to a newer result after another run finishes.
+
+Set `SIGNAL_SAMPLING_ROOT` to a nonempty directory path for managed outputs.
 
 On the command line, add `--also-sample <spec.json> <output.csv>` once
 per extra spec. The Rust CLI reads market data once. Each spec keeps its own

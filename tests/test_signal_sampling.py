@@ -1082,7 +1082,7 @@ class SignalSamplingSpecTests(unittest.TestCase):
                     SignalSampling.run_many([spec("ask", "csv", output_path=csv_path), managed], env=env)
                 self.assertFalse(csv_path.exists())
 
-            # A batch stages its outputs, a lone run does not.
+            # Managed runs publish from staging even for a single cache miss.
             jobs = [spec("bid", "npy", name="bid"), spec("ask", "npy", name="ask"), spec("bid", "csv")]
             result = SignalSampling.run_many(jobs, env=env)
             npy_path, _, csv_path = result.output_paths
@@ -1396,16 +1396,10 @@ output_path.write_text("timestamp,value\\n1,2\\n")
     def test_sampling_data_reuses_matching_sampling_metadata(self) -> None:
         script = """
 from pathlib import Path
-import json
 import os
 import sys
 
-spec_path = Path(sys.argv[sys.argv.index("--spec") + 1])
-spec = json.loads(spec_path.read_text())
-output_path = Path(
-    spec.get("output_path")
-    or Path(os.environ["SIGNAL_SAMPLING_ROOT"]) / spec["name"] / "samples.csv"
-)
+output_path = Path(sys.argv[sys.argv.index("--output-path") + 1])
 output_path.parent.mkdir(parents=True, exist_ok=True)
 count_path = Path(os.environ["COUNT_PATH"])
 count = int(count_path.read_text()) if count_path.exists() else 0
