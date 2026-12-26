@@ -1082,7 +1082,7 @@ class SignalSamplingSpecTests(unittest.TestCase):
                     SignalSampling.run_many([spec("ask", "csv", output_path=csv_path), managed], env=env)
                 self.assertFalse(csv_path.exists())
 
-            # A batch stages its outputs, a lone run does not.
+            # Managed runs publish from staging even for a single cache miss.
             jobs = [spec("bid", "npy", name="bid"), spec("ask", "npy", name="ask"), spec("bid", "csv")]
             result = SignalSampling.run_many(jobs, env=env)
             npy_path, _, csv_path = result.output_paths
@@ -1396,16 +1396,10 @@ output_path.write_text("timestamp,value\\n1,2\\n")
     def test_sampling_data_reuses_matching_sampling_metadata(self) -> None:
         script = """
 from pathlib import Path
-import json
 import os
 import sys
 
-spec_path = Path(sys.argv[sys.argv.index("--spec") + 1])
-spec = json.loads(spec_path.read_text())
-output_path = Path(
-    spec.get("output_path")
-    or Path(os.environ["SIGNAL_SAMPLING_ROOT"]) / spec["name"] / "samples.csv"
-)
+output_path = Path(sys.argv[sys.argv.index("--output-path") + 1])
 output_path.parent.mkdir(parents=True, exist_ok=True)
 count_path = Path(os.environ["COUNT_PATH"])
 count = int(count_path.read_text()) if count_path.exists() else 0
@@ -1445,6 +1439,15 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                 {"spec", "sampling_params", "binary"},
             )
 
+            # A remote run with this name, or a run with this path, replaces
+            # only the table.
+            (sampling_root / "cached_sampling" / "samples.csv").write_text("timestamp,value\n3,4\n")
+            miss_log = io.StringIO()
+            with contextlib.redirect_stderr(miss_log):
+                SignalSampling.run(spec, binary_path=command, env=env)
+            self.assertEqual(count_path.read_text(), "2")
+            self.assertIn("sampling output replaced by another run", miss_log.getvalue())
+
             # Version 1 omitted source overrides, so even matching hashes
             # could refer to data from a different colo.
             metadata["version"] = 1
@@ -1452,18 +1455,18 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             miss_log = io.StringIO()
             with contextlib.redirect_stderr(miss_log):
                 SignalSampling.run(spec, binary_path=command, env=env)
-            self.assertEqual(count_path.read_text(), "2")
+            self.assertEqual(count_path.read_text(), "3")
             self.assertIn("sampling metadata version changed", miss_log.getvalue())
 
             changed_env = {**env, "MARKET_DATA_ROOT": tmp_path / "other_market_data"}
             miss_log = io.StringIO()
             with contextlib.redirect_stderr(miss_log):
                 SignalSampling.run(spec, binary_path=command, env=changed_env)
-            self.assertEqual(count_path.read_text(), "3")
+            self.assertEqual(count_path.read_text(), "4")
             self.assertIn("sampling env changed: MARKET_DATA_ROOT", miss_log.getvalue())
 
             # These also choose which recorded data the binary reads.
-            count = 3
+            count = 4
             for key in (
                 "DATA_DIR",
                 "INSTRUMENT_METADATA_PATH",

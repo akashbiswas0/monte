@@ -21,7 +21,7 @@ from monte.signal_sampling._spec import (
     sampler_id as _sampler_id,
 )
 from monte.signal_sampling.lookaheads import Lookahead
-from monte.signal_sampling.npy_output import NPY_FILENAMES, is_complete_npy_output, publish_npy_output
+from monte.signal_sampling.npy_output import NPY_FILENAMES, file_stamp, npy_output_stamp, publish_npy_output
 from monte.signal_sampling.samplers import Sampler
 from monte.signals import Signal
 from monte._cargo import (
@@ -38,7 +38,7 @@ SIGNAL_SAMPLING_ROOT_ENV = "SIGNAL_SAMPLING_ROOT"
 SAMPLE_TABLE_FILENAME = "samples.csv"
 NPY_OUTPUT_DIRNAME = "samples"
 SAMPLING_METADATA_FILENAME = "sampling_metadata.json"
-SAMPLING_METADATA_VERSION = 2
+SAMPLING_METADATA_VERSION = 3
 SAMPLING_SPEC_FILENAME = "spec.json"
 SAMPLING_ID_LENGTH = 15
 SAMPLING_PARAMETER_ENV_KEYS = {
@@ -332,21 +332,20 @@ class SignalSampling:
                 else:
                     pending.append(job)
 
-            # Rust renames outputs individually. Keep managed batch outputs away
-            # from existing cache entries until every rename has succeeded.
+            published_args = _sampling_args(command, pending or jobs)
+            if not pending:
+                return SignalSamplingResult(published_args, "".join(reused), "", output_paths)
+
+            # Even a single managed run needs a private output. Another writer
+            # can replace the public path without participating in the cache.
             outputs = []
-            for job in pending or jobs:
+            for job in pending:
                 output = job.output_path
-                if len(pending) > 1 and job.metadata is not None:
+                if job.metadata is not None:
                     output.parent.mkdir(parents=True, exist_ok=True)
                     stage = stack.enter_context(TemporaryDirectory(dir=output.parent))
                     output = Path(stage) / output.name
                 outputs.append(output)
-
-            active = pending or jobs
-            published_args = _sampling_args(command, active)
-            if not pending:
-                return SignalSamplingResult(published_args, "".join(reused), "", output_paths)
 
             for job in pending:
                 job.spec_path.write_text(f"{job.spec_json}\n", encoding="utf-8")
@@ -360,15 +359,7 @@ class SignalSampling:
             )
             for job, output in zip(pending, outputs):
                 if job.metadata is not None:
-                    # A failure during publication must leave a cache miss.
-                    job.metadata_path.unlink(missing_ok=True)
-                    if output != job.output_path:
-                        if output.is_dir():
-                            publish_npy_output(output, job.output_path)
-                        else:
-                            output.replace(job.output_path)
-                    job.save_spec()
-                    _write_sampling_metadata(job.metadata_path, job.metadata)
+                    job.publish(output)
             return SignalSamplingResult(
                 published_args, "".join(reused) + result.stdout, result.stderr, output_paths
             )
@@ -564,6 +555,25 @@ class _SamplingJob:
     def save_spec(self) -> None:
         self.cached_spec_path.parent.mkdir(parents=True, exist_ok=True)
         self.cached_spec_path.write_text(f"{self.spec_json}\n", encoding="utf-8")
+
+    def publish(self, staged: Path) -> None:
+        assert self.metadata is not None
+        npy = self.metadata["output_format"] == "npy"
+        table = _table_stat(staged, npy=npy)
+        if table is None:
+            raise ValueError(f"incomplete staged sampling output: {staged}")
+
+        # Invalidate before replacing anything. Publish metadata last so a
+        # failure cannot leave a cache hit for the previous spec.
+        self.metadata_path.unlink(missing_ok=True)
+        if npy:
+            publish_npy_output(staged, self.output_path)
+        else:
+            staged.replace(self.output_path)
+        self.save_spec()
+        staged_metadata = staged.parent / SAMPLING_METADATA_FILENAME
+        _write_sampling_metadata(staged_metadata, {**self.metadata, "table": table})
+        staged_metadata.replace(self.metadata_path)
 
     def reusable(self) -> bool:
         return self.metadata is not None and _can_reuse_sampling(
@@ -794,11 +804,8 @@ def _sampling_reuse_check(
     expected_metadata: JsonObject,
     spec_path: Path,
 ) -> tuple[bool, list[str]]:
-    if expected_metadata["output_format"] == "npy":
-        complete = is_complete_npy_output(output_path)
-    else:
-        complete = output_path.exists() and output_path.stat().st_size > 0
-    if not complete:
+    table = _table_stat(output_path, npy=expected_metadata["output_format"] == "npy")
+    if table is None:
         return False, [f"sampling output missing or empty: {output_path}"]
     if not metadata_path.exists():
         return False, [f"sampling metadata missing: {metadata_path}"]
@@ -815,6 +822,9 @@ def _sampling_reuse_check(
             "sampling metadata version changed: "
             f"{metadata.get('version')} -> {SAMPLING_METADATA_VERSION}"
         ]
+
+    if metadata.get("table") != table:
+        return False, [f"sampling output replaced by another run: {output_path}"]
 
     stored_hashes = metadata.get("hashes")
     expected_hashes = expected_metadata["hashes"]
@@ -961,6 +971,15 @@ def _directory_has_files(path: Path) -> bool:
     if not path.is_dir():
         return False
     return any(path.iterdir())
+
+
+def _table_stat(output_path: Path, *, npy: bool) -> JsonObject | None:
+    if npy:
+        return npy_output_stamp(output_path)
+    try:
+        return file_stamp(output_path)
+    except (OSError, ValueError):
+        return None
 
 
 def _write_sampling_metadata(metadata_path: Path, metadata: JsonObject) -> None:

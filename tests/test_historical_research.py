@@ -501,6 +501,16 @@ class HistoricalResearchTests(unittest.TestCase):
             self.assertTrue(read_sample_table(sharded_path).equals(read_sample_table(local_path)))
             self.assertEqual({path.name for path in remote_path.parent.iterdir()}, {"remote", "sharded"})
 
+            # A remote copy can replace a local managed table without touching
+            # its metadata. The next local run must restore the original window.
+            shorter = {**spec.to_dict(), "end_ts": "2026-06-29T01:00:30Z"}
+            with contextlib.redirect_stdout(io.StringIO()):
+                client.sample_signals(shorter, output_path=local_path, prefetch=False, runner=run_locally)
+            self.assertLess(len(load_npy_samples(local_path).ts), len(local.ts))
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertNotIn("reused sampling", SignalSampling.run(spec, env=env).stdout)
+            self.assertEqual(load_npy_samples(local_path).ts.tolist(), local.ts.tolist())
+
             taken = root / "samples.csv"
             taken.touch()
             with self.assertRaisesRegex(ValueError, "npy output needs a directory"):
