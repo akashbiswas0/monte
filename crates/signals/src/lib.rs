@@ -950,6 +950,8 @@ impl SignalGraph {
 
     pub fn on_after_packet_into(&mut self, notifications: &mut Vec<SignalNotification>) {
         if self.always_after_packet_subscribers.is_empty() && self.dirty_after_packet.is_empty() {
+            #[cfg(feature = "profiling")]
+            self.profile.end_packet();
             return;
         }
         self.finish_packet(false, notifications);
@@ -1038,6 +1040,8 @@ impl SignalGraph {
         if let Some(start) = start {
             self.profile.record_after_packet(start.elapsed());
         }
+        #[cfg(feature = "profiling")]
+        self.profile.end_packet();
     }
 
     pub fn on_before_end_of_packet(&mut self) -> Vec<SignalNotification> {
@@ -1198,18 +1202,53 @@ impl SignalGraph {
     /// `intervals_ns` fire. Only the subscribers to one of those intervals
     /// get `on_time_clock`; the rest are not called.
     pub fn on_time_clock(&mut self, now_ns: u64, intervals_ns: &[u64]) -> Vec<SignalNotification> {
+        #[cfg(feature = "profiling")]
+        self.profile.begin_time_clock();
         let mut notifications = Vec::new();
         self.set_now_ns_into(now_ns, &mut notifications);
-        self.process_subscriber_callbacks_into(
-            |graph| &graph.time_clock_subscribers,
+        let (mut value_pending, mut validity_pending) = self.take_pending();
+        #[cfg(feature = "profiling")]
+        let profile_enabled = self.profile.enabled();
+
+        for subscriber_index in 0..self.time_clock_subscribers.len() {
+            let index = self.time_clock_subscribers[subscriber_index];
+            let interval_matches = self.signals[index]
+                .time_clock_interval_ns()
+                .is_some_and(|interval_ns| intervals_ns.contains(&interval_ns));
+            if !interval_matches {
+                continue;
+            }
+            #[cfg(feature = "profiling")]
+            let started = profile_start(profile_enabled);
+            let update = {
+                let signal = self.signals[index].as_mut();
+                signal.on_time_clock(&self.context)
+            };
+            #[cfg(feature = "profiling")]
+            if let Some(started) = started {
+                self.profile
+                    .record_time_clock_callback(&self.order[index], started.elapsed());
+            }
+            if update.value_dirty || update.validity_changed {
+                self.mark_after_packet_dirty(index);
+                self.refresh_context_snapshot_for_update(index, update, None, None);
+                self.record_update(&mut notifications, index, update);
+                self.schedule_dependents_for_update(
+                    index,
+                    update,
+                    &mut value_pending,
+                    &mut validity_pending,
+                );
+            }
+        }
+
+        self.process_signal_dependency_changes(
+            &mut value_pending,
+            &mut validity_pending,
             &mut notifications,
-            |signal, ctx| match signal.time_clock_interval_ns() {
-                Some(interval_ns) if intervals_ns.contains(&interval_ns) => {
-                    signal.on_time_clock(ctx)
-                }
-                _ => SignalUpdate::none(),
-            },
+            None,
         );
+        self.restore_pending(value_pending, validity_pending);
         notifications
     }
 
