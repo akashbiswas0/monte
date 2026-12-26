@@ -14,8 +14,10 @@
   so upload, manifest export, upload waits, and the Data Dashboard read one
   colo's rows at a time and never mix two copies.
 - **A replaced segment file is uploaded again.** When ingestion sees new
-  contents for an indexed file, its row goes back to the upload queue. Nothing
-  alerts on drift yet.
+  contents for an indexed file, its row goes back to the upload queue. Files
+  replaced before this was automatic need a
+  [manual repair](../operations/segment-pipeline.md#segments-replaced-before-automatic-re-upload),
+  and nothing alerts on drift yet.
 
 Operation and repair: [Segment Pipeline & Troubleshooting](../operations/segment-pipeline.md).
 
@@ -116,7 +118,10 @@ file. The exact schema and transitions are in
   timer, and the database.
 - After a replaced segment file is uploaded, export its day's manifest again
   if that day was already exported. Until then, downloading the file fails its
-  checksum.
+  checksum. An export that runs before the upload finishes leaves the segment
+  out of the manifest without an error.
+- Files replaced before re-upload was automatic do not repair themselves; see
+  [the manual repair](../operations/segment-pipeline.md#segments-replaced-before-automatic-re-upload).
 - Automated reconciliation and alerting are not built yet.
 
 ## Design Choices
