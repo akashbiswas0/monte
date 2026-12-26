@@ -3,7 +3,7 @@
 - **A backfill writes the same segments a recorder would,** so replay,
   signal sampling, and simulation read it like live recording.
 - **Live-only venues without a historical backfill source** (ATLAS, Based,
-  Extended, HelloTrade, QFEX, Travix) cannot be backfilled directly. The 13
+  Extended, Gum, HelloTrade, QFEX, Travix) cannot be backfilled directly. The 13
   Tardis-covered crypto venues (Binance, Bitget, Bybit, CDC, Coinbase, Gate,
   Hyperliquid, Kraken, KuCoin, Lighter, OKX, Polymarket, Upbit) cannot be
   backfilled directly into live colos (`fal`/`tok`), but can be backfilled into
@@ -90,6 +90,21 @@ markets to record, by native ID. There is no "all".
 `backfill.py` supervises staging, finalization, and promotion. Run its `plan`
 command to inspect paths before `run`.
 
+With `--remote`, `run` uploads only the segments it wrote and adds them to each
+day's remote manifest, the list of segments that downloads read:
+
+- **An overlap stops the run.** If the manifest already lists a segment covering
+  part of the same time range under another file name, nothing is promoted or
+  uploaded. For example, 10:30-11:30 is refused when 10:00-11:00 is listed.
+  `--overwrite` does not change this.
+- **If an upload fails partway, delete that run's staging directory,** then run
+  the same window again with `--overwrite`. The directory is the parent of
+  `staging_market_data_root` in the `plan` output. The writer refuses to replace
+  the finished files in it, and `--overwrite` applies only to promotion. A later
+  backfill of another window does not upload the missing segments.
+- **Upload to one market and day from one host at a time.** If two hosts write
+  the same manifest at the same moment, one host's segments can be left out.
+
 ## Venue Summary
 
 | Venue | Entry point | Range given by | Book seed for a bounded run | Repair procedures |
@@ -107,7 +122,7 @@ command to inspect paths before `run`.
 - **Other on-chain venues**, such as KURU2, backfill by running their recorder
   with `END_BLOCK` (or `END_CHECKPOINT` for Aftermath Perps).
 - **Live-only colos (`fal`/`tok`)** cannot be backfilled directly (and ATLAS,
-  Based, Extended, HelloTrade, QFEX, Travix have no external backfill source).
+  Based, Extended, Gum, HelloTrade, QFEX, Travix have no external backfill source).
   For the 13 Tardis-covered crypto venues, backfill into `trds` (and for the 11
   venues with a known Tardis recording colo — all except Crypto.com and KuCoin —
   enable `fallback_colos=["trds"]` for replay gap filling). See

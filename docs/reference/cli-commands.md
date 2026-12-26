@@ -95,6 +95,8 @@ cargo run -q -p monte-signal-sampling --bin signal_sampling -- \
 - Without `--spec`, the spec JSON is read from stdin.
 - Without `--output-path`, the spec must contain an `output_path` inside
   `SIGNAL_SAMPLING_ROOT` or a `name` resolvable under `SIGNAL_SAMPLING_ROOT`.
+- `--format npy` writes [NumPy arrays](../core-workflow/signal-sampling.md#npy-output)
+  into the directory `--output-path` names, instead of a CSV file.
 
 Build a trace JSON for Signal Viewer:
 
@@ -379,10 +381,10 @@ PYTHONPATH=src python3 scripts/market_data/hourly_market_stats.py \
   --format csv
 ```
 
-Volume-only and spread-only jobs take the same shape:
+To report only the average spread for a fixed quantity, use the spread-only job,
+which takes the same shape:
 
 ```sh
-PYTHONPATH=src python3 scripts/market_data/hourly_volume.py --help
 PYTHONPATH=src python3 scripts/market_data/hourly_spread.py --help
 ```
 

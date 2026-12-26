@@ -9,8 +9,10 @@ import json
 import shutil
 from pathlib import Path
 from dataclasses import replace
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 from typing import Any
 
 from monte.signals import Constant, Microprice, Midpoint, Signal, TimeLag
@@ -160,7 +162,11 @@ class StrategySimulationTests(unittest.TestCase):
         return expected
 
     def assert_summary_pnl_identity(self, summary: dict[str, object]) -> None:
-        self.assertEqual(set(summary), {"num_actions", "pnl", "closed_usd", "instr_stats"})
+        self.assertEqual(
+            set(summary), {"num_actions", "pnl", "max_drawdown", "closed_usd", "instr_stats"}
+        )
+        self.assertIsInstance(summary["max_drawdown"], (int, float))
+        self.assertGreaterEqual(summary["max_drawdown"], 0.0)
         instr_stats = summary["instr_stats"]
         self.assertIsInstance(instr_stats, dict)
         expected_stat_fields = {
@@ -316,6 +322,56 @@ class StrategySimulationTests(unittest.TestCase):
             ).to_dict()["level_cancel_ahead_exponent"],
             1.5,
         )
+        self.assertNotIn(
+            "level_queue_model",
+            SimulatorConfig("BYBIT.BTCUSDTP", 0, 0).to_dict(),
+        )
+        self.assertEqual(
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP", 0, 0, level_queue_model="risk_averse"
+            ).to_dict()["level_queue_model"],
+            "risk_averse",
+        )
+        self.assertEqual(
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP",
+                0,
+                0,
+                level_queue_model="power",
+                level_cancel_ahead_exponent=3.0,
+            ).to_dict(),
+            {
+                "instrument": "BYBIT.BTCUSDTP",
+                "submit_latency_to_md_ms": 0,
+                "cancel_latency_to_md_ms": 0,
+                "fill_delta_vs_md_ms": 0,
+                "level_queue_model": "power",
+                "level_cancel_ahead_exponent": 3.0,
+            },
+        )
+        with self.assertRaises(ValueError):
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP",
+                0,
+                0,
+                level_queue_model="risk_averse",
+                level_cancel_ahead_exponent=2.0,
+            )
+        with self.assertRaises(ValueError):
+            SimulatorConfig(
+                "BYBIT.BTCUSDTP",
+                0,
+                0,
+                level_queue_model="bogus",  # type: ignore[arg-type]
+            )
+        for bad_exp in (0.0, -1.0, float("nan"), float("inf"), True):
+            with self.assertRaises(ValueError):
+                SimulatorConfig(
+                    "BYBIT.BTCUSDTP",
+                    0,
+                    0,
+                    level_cancel_ahead_exponent=bad_exp,
+                )
         self.assertEqual(
             SimulatorConfig(
                 "BYBIT.BTCUSDTP", 0, 0, clock="venue", response_latency_ms=5
@@ -336,6 +392,41 @@ class StrategySimulationTests(unittest.TestCase):
             "standard",
         )
         self.assertNotIn("account_type", SimulatorConfig("LIGHTER.BTCUSDCP", 0, 0).to_dict())
+
+    def test_a_relative_output_directory_starts_at_the_callers(self) -> None:
+        """The binary runs in the repository, where the same relative path can
+        hold an earlier run."""
+        new = self._simulation(SimulationOutput(Path("runs/a")), baseline_edge_bps=5)
+        shared = ("market_data_root", "start_ns", "end_ns", "simulator", "tick_sizes")
+        batch = StrategySimulationBatch(
+            cases=[SimulationCase("only", new.strategy, new.output)],
+            **{name: getattr(new, name) for name in shared},
+        )
+
+        def binary(command: list[str], *, cwd: Path, **_: Any) -> subprocess.CompletedProcess[str]:
+            """Answers with the strategy its config names."""
+            config_path = Path(cwd, command[-1])
+            config = json.loads(config_path.read_text())
+            case = config.get("strategy_cases", [config])[0]
+            strategy = (config_path.parent / case["strategy_path"]).read_text()
+            Path(cwd, case["output"]["summary_json"]).write_text(strategy)
+            return subprocess.CompletedProcess(command, 0, strategy, "")
+
+        self.addCleanup(os.chdir, os.getcwd())
+        for run in (new, batch):
+            with (
+                self.subTest(type(run).__name__),
+                TemporaryDirectory() as tmp,
+                mock.patch("subprocess.run", binary),
+            ):
+                caller, repo = Path(tmp, "caller"), Path(tmp, "repo")
+                caller.mkdir()
+                self._simulation(SimulationOutput(repo / "runs/a")).run(repo)
+                os.chdir(caller)
+                self.assertEqual(run.run(repo).summary, new.strategy.to_dict())
+                summary = json.loads((caller / "runs/a/summary.json").read_text())
+                self.assertEqual(summary, new.strategy.to_dict())
+                os.chdir(self.REPO_ROOT)
 
     def test_simulation_fee_overrides_belong_to_the_spec(self) -> None:
         simulation = self._simulation(SimulationOutput(Path("/tmp")))
