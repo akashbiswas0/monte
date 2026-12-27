@@ -1424,6 +1424,51 @@ fn a_lost_placement_never_recorded_is_refused_not_resent() {
     );
 }
 
+/// Giving up on a lost placement takes the whole settlement time, so the
+/// position gets its own: the first read here trails a fill.
+#[test]
+fn a_lost_placement_leaves_time_to_confirm_the_position() {
+    let sockets = MockSockets::start();
+    let api = MockApi::start();
+    let mut venue = spawn(live_config(&sockets, &api)).unwrap();
+    sockets.expect_handshake();
+    api.expect("atlas.getPositions");
+    venue.submit(gtc("q1", Side::Buy, 70_000.0, 0.5)).unwrap();
+    let write = sockets.expect_write();
+    let order = placed(&write);
+    sockets.answer(&write, ack(&order.client_order_id, "0.5", "0", "0.5", 9));
+    wait_for_events(&mut venue, |events| !events.is_empty());
+    venue.submit(ioc("o1", Side::Buy, 70_300.0, 0.5)).unwrap();
+    sockets.expect_write();
+    api.results(
+        "atlas.getPositions",
+        vec![
+            json!([]),
+            json!([{"marketId": MARKET_ID, "size": "0.5"}]),
+        ],
+    );
+    sockets.close_trading();
+    sockets.expect_subscribe();
+    sockets.restart_stream();
+    sockets.push_fill(fill("t1", &order.client_order_id, "buy", "0.5"));
+    let events = wait_for_events(&mut venue, |events| events.len() >= 2);
+    assert!(matches!(
+        events.as_slice(),
+        [
+            OrderEvent::Filled { .. },
+            OrderEvent::Rejected {
+                reason: RejectReason::NotSent(_),
+                ..
+            }
+        ]
+    ));
+    for _ in 0..2 {
+        api.try_expect("atlas.getPositions", Duration::from_secs(1));
+    }
+    let health = venue.check_health();
+    assert!(health.is_ok(), "{health:?}");
+}
+
 /// After a reconnect, a position the fills do not explain is fatal.
 #[test]
 fn a_position_the_fills_do_not_explain_is_fatal() {
