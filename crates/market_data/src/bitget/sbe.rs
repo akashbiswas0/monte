@@ -23,7 +23,8 @@ const BOOKS50_MIN_ROOT_V5: usize = 36;
 const BOOKS50_MIN_ROOT_PRE_V5: usize = 27;
 const BOOKS1_MIN_ROOT: usize = 59;
 const TRADE_MIN_ROOT: usize = 11;
-const TRADE_ENTRY_MIN_LEN: usize = 33;
+const TRADE_ENTRY_MIN_LEN_V4: usize = 34;
+const TRADE_ENTRY_MIN_LEN_PRE_V4: usize = 33;
 /// Trades carry `isRPI` since this schema version. Padding keeps the entry
 /// length the same, so only the version tells.
 const TRADE_RPI_VERSION: u16 = 4;
@@ -309,8 +310,14 @@ fn decode_public_trade(
 
     let entry_bl = usize::from(cur.read_u16("publicTrade.entryBlockLength")?);
     let num = usize::from(cur.read_u16("publicTrade.numInGroup")?);
-    if entry_bl < TRADE_ENTRY_MIN_LEN {
-        bail!("Bitget SBE publicTrade entryBlockLength {entry_bl} < {TRADE_ENTRY_MIN_LEN}");
+    let has_rpi = version >= TRADE_RPI_VERSION;
+    let min_entry = if has_rpi {
+        TRADE_ENTRY_MIN_LEN_V4
+    } else {
+        TRADE_ENTRY_MIN_LEN_PRE_V4
+    };
+    if entry_bl < min_entry {
+        bail!("Bitget SBE publicTrade entryBlockLength {entry_bl} < {min_entry}");
     }
 
     let mut raw_trades = Vec::with_capacity(num);
@@ -325,7 +332,7 @@ fn decode_public_trade(
             1 => Side::Sell,
             other => bail!("unsupported Bitget SBE publicTrade side {other}"),
         };
-        let rpi = if version >= TRADE_RPI_VERSION {
+        let rpi = if has_rpi {
             Some(cur.read_u8("publicTrade.isRPI")? == 1)
         } else {
             None
@@ -700,5 +707,10 @@ mod tests {
             "BTCUSDT",
         );
         assert!(parse_sbe_message(&valid_trade[..valid_trade.len() - 3]).is_err());
+
+        // From version 4 on, a trade entry must have room for `isRPI`
+        let mut short_entry = valid_trade.clone();
+        short_entry[24..26].copy_from_slice(&33_u16.to_le_bytes());
+        assert!(parse_sbe_message(&short_entry).is_err());
     }
 }
