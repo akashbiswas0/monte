@@ -2025,6 +2025,30 @@ fn ioc_submit_can_fill_partially_and_expire_remaining_quantity() {
 }
 
 #[test]
+fn a_refused_polymarket_fill_leaves_the_order_as_it_was() {
+    let mut manager = OrderManager::new("Strategy:test");
+    let ioc = OrderIntent::SubmitIoc {
+        actor_id: ActorId::from("Aggressor:a1"),
+        instrument: InstrumentId::from("POLYMARKET.TEST"),
+        side: Side::Buy,
+        limit_price: 0.8,
+        quantity: 10.66,
+    };
+    let id = manager.apply_intents([ioc], 100).unwrap()[0]
+        .internal_order_id()
+        .clone();
+    // Both cost more than the 8.528 USDC the order spends.
+    for (fill_id, price, quantity) in [("fill-1", 0.4, 30.0), ("fill-2", 0.79, 20.0)] {
+        let mut fill = bid_fill(110, &id, fill_id, quantity);
+        if let OrderEvent::Filled { price: at, .. } = &mut fill {
+            *at = price;
+        }
+        assert!(manager.apply_order_event(fill).is_err(), "{fill_id}");
+        assert_eq!(manager.live_order(&id).unwrap().remaining_quantity, 10.66);
+    }
+}
+
+#[test]
 fn a_polymarket_ioc_buy_fills_past_its_quantity_only_within_its_usdc() {
     let fill = |instrument: &str, simulated: bool, price: f64, quantity: f64| {
         let mut manager =
