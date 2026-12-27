@@ -394,8 +394,14 @@ fn refused_creates_keep_trading_and_unknown_codes_stop() {
         (
             "400 Bad Request",
             "ORDER_LIMIT_PRICE_EXCEED_MAX_BUY_PRICE",
-            "invalid_price",
+            "venue_error",
         ),
+        (
+            "400 Bad Request",
+            "MARKET_CLOSED_PRICE_OUT_OF_RANGE",
+            "venue_error",
+        ),
+        ("400 Bad Request", "INVALID_PRICE", "invalid_price"),
         ("200 OK", "CREATE_ORDER_RATE_LIMIT_EXCEED", "rate_limited"),
     ] {
         let (rest, _) = fake(Scenario::Refused(http, code));

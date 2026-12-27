@@ -325,7 +325,12 @@ fn reject(code: &str, msg: &str) -> RejectReason {
         RateLimited(text)
     } else if upper.contains("NOTIONAL") || upper.contains("MIN_ORDER_VALUE") {
         BelowMinimumValue(text)
-    } else if upper.contains("LEAD_TO") || upper.contains("OPEN_INTEREST") {
+    } else if upper.contains("LEAD_TO")
+        || upper.contains("OPEN_INTEREST")
+        // A price band moves with the market, so the same price can pass later.
+        || upper.starts_with("ORDER_LIMIT_PRICE_")
+        || upper.starts_with("MARKET_CLOSED")
+    {
         VenueError(text)
     } else if upper.contains("PRICE") || upper.contains("TICK") {
         InvalidPrice(text)
