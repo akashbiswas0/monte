@@ -39,7 +39,7 @@ use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
-use futures_util::{SinkExt, StreamExt};
+use futures_util::{SinkExt, StreamExt, stream};
 use monte_core::Side;
 use monte_venues::extended::{self, MarketDefinition, MarketKind};
 use serde::Deserialize;
@@ -254,32 +254,45 @@ impl App {
 
     async fn run_loop(&mut self) -> Result<()> {
         let mut shutdown = ShutdownSignal::new()?;
-        let mut conns = Vec::with_capacity(self.markets.len() * 3);
-        for (market_idx, market) in self.markets.iter_mut().enumerate() {
+        let mut opening = Vec::with_capacity(self.markets.len() * 3);
+        for (market_idx, market) in self.markets.iter().enumerate() {
             for kind in [StreamKind::FullBook, StreamKind::Bbo, StreamKind::Trades] {
-                if kind == StreamKind::Trades {
-                    market.connect_time_ms = now_timestamp_ns()? / 1_000_000;
-                }
                 let url = kind.url(&self.ws_url, &market.definition.market_name);
-                let mut req = url
-                    .as_str()
-                    .into_client_request()
-                    .with_context(|| format!("build WS request for {url}"))?;
-                req.headers_mut().insert(
-                    HeaderName::from_static("user-agent"),
-                    HeaderValue::from_static(extended::USER_AGENT),
-                );
-                let (ws, clock) = connect_websocket(req)
-                    .await
-                    .with_context(|| format!("connect Extended WS {url}"))?;
-                conns.push(StreamConn {
-                    market_idx,
-                    kind,
-                    ws,
-                    clock,
-                    last_rx: Instant::now(),
+                opening.push(async move {
+                    let connect_time_ms = now_timestamp_ns()? / 1_000_000;
+                    let mut req = url
+                        .as_str()
+                        .into_client_request()
+                        .with_context(|| format!("build WS request for {url}"))?;
+                    req.headers_mut().insert(
+                        HeaderName::from_static("user-agent"),
+                        HeaderValue::from_static(extended::USER_AGENT),
+                    );
+                    let (ws, clock) = connect_websocket(req)
+                        .await
+                        .with_context(|| format!("connect Extended WS {url}"))?;
+                    let conn = StreamConn {
+                        market_idx,
+                        kind,
+                        ws,
+                        clock,
+                        last_rx: Instant::now(),
+                    };
+                    Ok::<_, anyhow::Error>((connect_time_ms, conn))
                 });
             }
+        }
+        // No ping is answered before all streams are open, and Extended closes
+        // a stream after 16 s without an answer.
+        const MAX_CONNECTING: usize = 16;
+        let mut opening = stream::iter(opening).buffered(MAX_CONNECTING);
+        let mut conns = Vec::with_capacity(self.markets.len() * 3);
+        while let Some(opened) = opening.next().await {
+            let (connect_time_ms, conn) = opened?;
+            if conn.kind == StreamKind::Trades {
+                self.markets[conn.market_idx].connect_time_ms = connect_time_ms;
+            }
+            conns.push(conn);
         }
 
         let stop_at = self.run_seconds.map(|d| Instant::now() + d);
@@ -928,6 +941,57 @@ mod tests {
         assert_eq!(
             m.apply_bbo_snapshot(1, 1120, Some(lvl(100.0, 2.0)), Some(lvl(101.0, 1.0))),
             MergeOutcome::None
+        );
+    }
+
+    #[test]
+    fn a_slow_handshake_does_not_hold_up_the_other_streams() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let ws_url = runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                // Answers no handshake before all six streams have asked.
+                let mut asking = Vec::new();
+                while asking.len() < 6 {
+                    asking.push(listener.accept().await.unwrap().0);
+                }
+                let mut open = Vec::new();
+                for stream in asking {
+                    open.push(tokio_tungstenite::accept_async(stream).await.unwrap());
+                }
+                std::future::pending::<()>().await;
+            });
+            url
+        });
+        let market = |base: &str| {
+            serde_json::from_value(serde_json::json!({
+                "schema_version": extended::DEFINITION_SCHEMA_VERSION,
+                "instrument": format!("EXTENDED.{base}USDCP"),
+                "market_name": format!("{base}-USD"), "kind": "perp", "base": base,
+                "quote": "USDC", "asset_precision": 5, "collateral_precision": 6,
+                "size_step": "0.00001", "price_tick": "1", "min_order_size": "0.0001"
+            }))
+            .unwrap()
+        };
+        crate::test_env::with_recorder_env::<serde_json::Value>(
+            "extended_streams_open_together",
+            &[],
+            &[],
+            |root| {
+                let config = Config {
+                    ws_url,
+                    data_dir: root.join("extended"),
+                    segment_duration: crate::test_env::ONE_SEGMENT,
+                    avro_codec: AvroCodecChoice::Null,
+                    run_seconds: Some(Duration::ZERO),
+                    markets: vec![market("BTC"), market("ETH")],
+                };
+                let schema = Schema::parse_str(include_str!("../schemas/extended_market_event.avsc"));
+                let schema = Box::leak(Box::new(schema.unwrap()));
+                let app = App::from_config(config, schema).unwrap();
+                crate::test_env::run_until_done(&runtime, || app.run()).unwrap();
+            },
         );
     }
 
