@@ -136,6 +136,10 @@ pub(crate) fn is_print(price: f64, size: f64) -> bool {
 /// value to expect.
 pub(crate) const BOOK_TRADE_TYPE: &str = "MARKET";
 
+/// Binance's `tradeType` for a trade that filled a Retail Price Improvement
+/// (RPI) order: a real trade, but the depth streams never showed the order.
+pub(crate) const RPI_TRADE_TYPE: &str = "RPI";
+
 /// Whether a Binance trade type is an order-book trade. `None`, which spot
 /// sends, is one: see [`BOOK_TRADE_TYPE`].
 pub(crate) fn is_book_trade_type(trade_type: Option<&str>) -> bool {
@@ -149,6 +153,10 @@ pub(crate) trait TradeExtra {
     /// Metadata passed to the shared normalizer for full-image venues.
     fn level_trade_extra(&self, _trade_id: &str) -> crate::replay::level_archive::LevelTradeExtra {
         Default::default()
+    }
+
+    fn starts_batch(&self) -> bool {
+        false
     }
 
     /// Whether the trade printed on the order book. Only a venue that sends
@@ -167,6 +175,21 @@ pub(crate) trait TradeExtra {
     }
 }
 
+/// The first retained trade starts a new exchange message even when several
+/// messages share a receive timestamp. Old archives have no such marker.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TradeBatchStart(pub bool);
+
+impl TradeExtra for TradeBatchStart {
+    fn avro_fields(self) -> Vec<(String, Value)> {
+        vec![("batchStart".to_owned(), Value::Boolean(self.0))]
+    }
+
+    fn starts_batch(&self) -> bool {
+        self.0
+    }
+}
+
 impl TradeExtra for () {
     fn avro_fields(self) -> Vec<(String, Value)> {
         Vec::new()
@@ -174,6 +197,10 @@ impl TradeExtra for () {
 }
 
 impl<T: TradeExtra> LevelPayload<T> {
+    pub(crate) fn starts_trade_batch(&self) -> bool {
+        matches!(self, Self::Trade { extra, .. } if extra.starts_batch())
+    }
+
     pub(crate) fn event_type(&self) -> Value {
         match self {
             Self::Snapshot { .. } => Value::Enum(1, "Snapshot".to_string()),
@@ -215,6 +242,31 @@ impl<T: TradeExtra> LevelPayload<T> {
                 Value::Union(2, Box::new(Value::Record(fields)))
             }
         }
+    }
+
+    /// Raw trade batches need the original execution times for ordering
+    /// and for the envelope time of the last trade after normalization.
+    pub(crate) fn live_batch_updates(&self, timestamp_ns: i64) -> Vec<LiveMarketDataUpdate> {
+        if let Self::Trade {
+            side,
+            price,
+            size,
+            trade_id,
+            extra,
+        } = self
+        {
+            if !is_print(*price, *size) || !extra.is_book_trade() {
+                return Vec::new();
+            }
+            return vec![LiveMarketDataUpdate::TimedTrade {
+                side: (*side).into(),
+                price: *price,
+                quantity: *size,
+                trade_id: trade_id.clone(),
+                trade_ts_ns: timestamp_ns,
+            }];
+        }
+        self.live_updates(ArchivedTradeSide::Aggressor)
     }
 
     /// The live stream carries the venue's levels as sent, without a before

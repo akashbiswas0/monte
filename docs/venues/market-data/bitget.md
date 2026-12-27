@@ -18,7 +18,7 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 | **Tardis support** | [Yes](tardis.md) |
 
 ::: warning Watch out
-- **Reverse-chronological trade batches:** Bitget sends multi-trade `publicTrade` arrays newest-first on both SBE and JSON; the parser reverses each batch before archiving and publishing so rows stay chronological.
+- **Reverse-chronological trade batches:** Both SBE and JSON send `publicTrade` arrays newest first. Avro and NATS retain this order. Live and replay parsers reverse each marked batch before the Engine applies it.
 - **Venue-to-recorder latency bursts:** both book and trade streams share one clock, but transit delay spikes in bursts (up to ~249 ms p99 on spot `books50` and ~308 ms max on perp book in 2026-12-07 recordings).
 - **Live-only:** a stopped recorder leaves a permanent gap that only an independent recording can fill.
 :::
@@ -36,15 +36,17 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 ### Book
 
 - **Venue endpoint & channels:** Bitget v3 public SBE (Simple Binary Encoding) WebSocket (`wss://ws.bitget.com/v3/ws/public/sbe`) with `instType` set to `"spot"` or `"usdt-futures"`, subscribing by default to `books1` (real-time BBO snapshot, SBE template `1002`), `books50` (20 ms 50-level incremental, SBE template `1001`), and `publicTrade` (SBE template `1003`). Control frames are text frames (JSON subscribe/unsubscribe acks and errors, plus plain-text `"ping"`/`"pong"`); market data frames are little-endian SBE binary frames (`opCode=2`, schema v5). Overriding `BITGET_WS_URL=wss://ws.bitget.com/v3/ws/public` falls back to JSON text frames and also supports `books5` (10 ms, 5 levels) and `books` (50 ms, full depth).
-- **Multi-depth arbitration:** `books1` and `books50` share one cross-depth matching-engine `seq` sequence space (same-`seq` BBO snapshots agree 100% with the reconstructed `books50` book). The recorder keeps each subscribed depth in a shared `MergedBook` (`crates/market_data/src/merged_book.rs`) and takes each price from the freshest synced depth whose window reaches it (highest `seq`, tie-broken by deeper depth). Only minimal level diffs against the merged book are archived and published; identical catch-up updates from `books50` are suppressed.
+- **Capturing overlapping feeds.** The recorder writes every depth message separately to Avro and NATS. For example, if a `books1` snapshot reports a new best bid at sequence 102 and `books50` repeats it, both rows survive. A socket read that contains both messages still produces one packet for the engine.
+- **Building the book.** Live and replay use the same depth parser (`crates/market_data/src/bitget/book.rs`). For each price it uses the freshest synchronized channel whose price range covers that price. The higher `seq` wins, with ties going to the deeper channel. In the example above, the second message can update deeper prices without reporting the best bid twice.
 - **Incremental diffs (`books50`):** sends a full 50-level-per-side venue snapshot immediately on subscribe (`depthAction = 0` on SBE / `action: "snapshot"` on JSON), followed by `seq`/`pseq`-sequenced level changes at ~20 ms cadence (`depthAction = 1` / `action: "update"`). Bitget explicitly sends `0` sizes for levels that leave the top 50.
-- **Minute book images:** the recorder archives the full merged book as a `Snapshot` row every minute (`timestampNs == receivedTimestampNs`, so `replay::venue_time` returns `None`, and `eventTimestampNs` is `null`) so replay can seed close to any start time.
+- **Minute book images.** The recorder saves a snapshot and sequence for each synchronized channel at one receive time. The parser restores all channels before emitting one complete book. This preserves levels hidden by the faster feed and lets the parser check the next incremental update against the correct channel. A standalone `books1` snapshot midway through a recording cannot reconstruct that state.
 - **Engine depth cap:** replay and live strategies retain only levels within `max_book_depth_bps` of the midpoint (200 bps default); see [How Much Book The Engine Keeps](../../concepts/market-data.md#how-much-book-the-engine-keeps).
 
 ### Trades and book alignment
 
 - **Public trades (`publicTrade`):** SBE template `1003` (or JSON `action: "update"`) emits batches of trades carrying trade ID, price, base-unit size, aggressor side (`0 = buy`, `1 = sell`), and fill timestamp.
-- **Chronological ordering & snapshot filtering:** Bitget sends multi-trade `publicTrade` arrays newest-first on both SBE and JSON; the parser reverses each batch so rows are archived and published chronologically. Any JSON `action: "snapshot"` frame on `publicTrade` is ignored so historical trades are never archived as live prints.
+- **Chronological ordering & snapshot filtering:** The parsers reverse the array within each message, even for nonnumeric trade IDs. Older unmarked batches already run oldest first. Any JSON `action: "snapshot"` frame on `publicTrade` is ignored so historical trades are never archived as live prints.
+- **RPI trades:** `isRPI` marks a trade that filled a Retail Price Improvement (RPI) order, which no recorded channel shows. The recorder archives it as `rpi`, and a flagged trade reaches consumers as `PublicTradeUpdate::Rpi`: trade signals see it, the visible book and queues do not change, and it fills only simulated orders [priced better than it](../../concepts/simulator-fill-model/level-venues.md#off-book-trades). In five minutes on 2026-12-27, RPI was 49% of the volume on `HYPEUSDT` (80 of 381 trades), 22% on `SOLUSDT` (22 of 379), 21% on `ETHUSDT` (50 of 1,328) and 25% on spot `ETHUSDT` (1 of 525). `BTCUSDT`, `XRPUSDT` and `DOGEUSDT` had none.
 - **Non-positive prints:** trades without a positive price and size are dropped by the normalizer (`level_events::is_print`), so replay and the live stream agree.
 - **Mixed order:** in one minute of each of BTC, DOGE and LINK on 2026-12-26, `books1` showed 41 of 98 perpetual trades and 55 of 96 spot trades before they arrived, by up to 7.5 ms. The others led `books1` by 4.7 ms or less in nine of ten cases.
 - **No local trade book-cleaning:** `SourceExchange::trades_lead_the_book` is `false`, because subtracting a trade that `books1` already showed leaves the best size or price wrong until the level next changes. Monte's own recordings from before 2026-12-13 have no `books1`, and trades lead `books50`. Set `trades_lead_the_book: true` in `feed_settings` to replay them. This changes only the Engine's book: the simulator keeps its 10 ms book lead. The setting covers a whole run, so split a date range that spans 2026-12-13 into two runs. [Tardis](tardis.md) recordings can include `book_ticker` before that date. See [Adjusting Books for Trades](../../concepts/market-data.md#adjusting-books-for-trades).
@@ -57,7 +59,7 @@ Live-only incremental level-book and trade feed for Bitget spot and USDT-settled
 
 ## Gaps and Validity
 
-- **`seq`/`pseq` sequence gaps:** on `books50` (or `books`) updates where `pseq != last_seq`, the recorder invalidates that incremental depth in the `MergedBook` (keeping any synced `books1` BBO live, or emitting an empty `Snapshot` unseed marker if no depth remains synced) and sends `unsubscribe` + `subscribe` on the gapped channel to trigger a fresh snapshot. Three consecutive gaps on one market/channel exit the recorder with an error.
+- **Sequence gaps.** When a newer incremental message has a `pseq` that differs from the channel’s last accepted sequence, the recorder retains the message and resubscribes to that channel. Three consecutive gaps on the same market and channel stop the recorder. Both parsers invalidate the gapped depth. A synchronized `books1` can still supply the best bid and ask. If all channels lose synchronization, the parser emits an empty snapshot.
 - **Seeding:** `SourceExchange::feed_waits_for_a_snapshot` is `true` because Bitget writes a full venue snapshot on subscribe and a minute book image from its first recording. Both go out on the live stream, so a consumer that subscribes while the recorder runs seeds on the next minute image, up to 60 s later.
 - **Connection loss, silence, & heartbeats:** heartbeats send plain-text `"ping"` every 20 s and accept `"pong"`. Any WebSocket error, EOF, `Close` frame, or 60 s of silence loses the connection, and the recorder [reconnects in process](../../operations/recorder-setup/README.md#reconnects): it unseeds every book with an empty `Snapshot`, resubscribes every market, and re-seeds from the new `books1`/`books50` snapshots, writing on into the open segments.
 - **Disconnects & backfill:** Bitget is live-only with no backfill.
@@ -77,6 +79,21 @@ The real-time best quote can move ahead of the 20 ms depth updates. A trade can
 therefore reach an order before the deeper book shows the reduction. See [Level Venue Measurements](../../concepts/simulator-fill-model/level-venue-measurements.md#bitget-spot-and-perpetual).
 
 ## Recording and Development
+
+Upgrade live consumers, external archivers and replay tools **before** deploying the recorder. An old reader could treat a one-level snapshot as a replacement for the entire book. Keep the new readers if you revert the recorder. They can still read older merged rows, including rows that already carry a channel name.
+
+Use one `MarketDataParser` per NATS subscription loop. It keeps separate depth state per feed and instrument. If the publisher changes or a sequence number is skipped, the parser can no longer trust its reconstructed book. Unless the new envelope opens with a reset or a complete seed, the parser emits one empty snapshot to clear the old levels before forwarding any trades. It resumes depth updates after a new start or complete minute image. This reset is local to the consumer. The recorder keeps the original exchange messages.
+
+A row’s `bookMode` in Avro or `source.book_rows[].book_mode` on NATS identifies the capture format.
+
+| Mode | Meaning |
+| --- | --- |
+| Missing or null | Previously merged book row, or a trade |
+| `start` | First snapshot after startup or loss of all depths |
+| `feed` | Exchange message for one channel, including duplicates and stale updates |
+| `reset` | Recorder lost its connection |
+| `image_only` | Single-channel minute image |
+| `image_start`, `image_part`, `image_end` | First, intermediate and final rows of a multi-channel minute image |
 
 Shared recorder runtime settings, supervision, and spool rules: [Live Recording Setup](../../operations/recorder-setup/README.md).
 

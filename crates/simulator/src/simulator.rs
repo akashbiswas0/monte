@@ -1,6 +1,7 @@
 mod level_queue;
 mod level_venue;
 mod pendle_amm;
+mod pendle_fee;
 mod pendle_lob;
 pub(crate) use pendle_lob::PendleRest;
 mod traits;
@@ -235,10 +236,19 @@ impl OrderBookExchangeSimulator {
         config.assert_valid();
         let instrument = instrument.into();
         let exchange = SourceExchange::from_instrument(&instrument);
+        assert!(
+            exchange == SourceExchange::PendleLob || config.taker_fee_per_year_bps.is_none(),
+            "taker_fee_per_year_bps is only supported on PENDLELOB instruments; got {instrument}"
+        );
         let is_lighter = exchange == SourceExchange::Lighter;
         assert!(
             is_lighter || (config.lighter_account_type.is_none() && !config.split_maker_taker),
             "lighter_account_type is only supported on Lighter instruments; got {instrument}"
+        );
+        assert!(
+            config.level_queue_model.supports(&instrument),
+            "level_queue_model pendle_front is only supported on PENDLELOB instruments; got \
+             {instrument}"
         );
         let queue_model =
             QueueModel::for_instrument(&instrument).unwrap_or(QueueModel::OrderByOrder);
@@ -1601,7 +1611,8 @@ impl OrderBookExchangeSimulator {
             return 0.0;
         };
         let fill_id = self.next_fill_id();
-        let fee_quote = self.config.fees.fee_quote(liquidity, price * fill_quantity);
+        let price = self.settled_price(liquidity, side, price, fill_quantity);
+        let fee_quote = self.fill_fee_quote(liquidity, side, price, fill_quantity, timestamp);
         self.fill_count += 1;
         if self.retain_logs {
             self.order_log.push(SimulatedOrderLogRecord::filled(
@@ -2112,7 +2123,8 @@ impl OrderBookExchangeSimulator {
     }
 
     /// Where a new order at `key` joins: behind the last real order there on
-    /// an order-by-order venue, behind the level's quantity on a level venue,
+    /// an order-by-order venue, behind the level's quantity on a level venue
+    /// (or ahead of it under `LevelQueueModel::PendleFront`),
     /// or with no FIFO queue ahead on a CLMM (liquidity fills pro-rata / on
     /// crossing rather than waiting behind earlier orders).
     fn queue_back(
@@ -2129,10 +2141,13 @@ impl OrderBookExchangeSimulator {
             ),
             QueueModel::PendleLob(model) => (
                 None,
-                Some(LevelQueuePosition::joining(pendle_rest.and_then(|rest| {
-                    self.pendle_lob
-                        .queue_depth(&self.level_book, model, key.side(), rest)
-                }))),
+                Some(LevelQueuePosition::joining_pendle(
+                    pendle_rest.and_then(|rest| {
+                        self.pendle_lob
+                            .queue_depth(&self.level_book, model, key.side(), rest)
+                    }),
+                    self.config.level_queue_model,
+                )),
             ),
             QueueModel::Levels(_) => (
                 None,

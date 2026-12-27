@@ -12,7 +12,7 @@
 //!
 //! - `{"price":P,"qty_after":Q,"side":S,"type":"BookDelta"}`
 //! - `{"price":P,"quantity":Q,"side":S,"trade_id":T,"type":"Trade"}`, with
-//!   or without `trade_id`
+//!   or without `trade_id` and `trade_ts_ns`
 //! - `{"asks":[L,...],"bids":[L,...],"type":"BookSnapshot"}`, each level
 //!   `{"price":P,"quantity":Q}`, with or without a leading `"order_count":N`
 //! - `{"key":K,"type":"Scalar"}` or `{"key":K,"type":"Scalar","value":V}`,
@@ -289,7 +289,7 @@ impl<'a> Reader<'a> {
                 }
                 b"source" => {
                     mark_seen(&mut seen, 1 << 12)?;
-                    source = self.opt_source()?;
+                    source = self.opt_source(exchange.as_deref())?;
                 }
                 _ => self.skip_value(0)?,
             }
@@ -318,22 +318,30 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn opt_source(&mut self) -> Option<Option<super::wire::WireSource>> {
+    fn opt_source(&mut self, exchange: Option<&str>) -> Option<Option<super::wire::WireSource>> {
         if self.eat(b"null").is_some() {
             return Some(None);
         }
         self.eat(b"{")?;
         if self.eat(b"}").is_some() {
             return Some(Some(super::wire::WireSource {
+                book_rows: vec![],
                 source_sequence: None,
             }));
         }
+        let mut book_rows = Vec::new();
         let mut seen_seq = false;
         let mut source_sequence = None;
         loop {
             let key = self.string()?;
             self.eat(b":")?;
             match key {
+                b"book_rows" if exchange.is_none_or(|s| s.eq_ignore_ascii_case("BITGET")) => {
+                    let start = self.at;
+                    self.skip_value(0)?;
+                    let raw = &self.bytes[start..self.at];
+                    book_rows = serde_json::from_slice(raw).ok()?;
+                }
                 b"source_sequence" => {
                     if seen_seq {
                         return None;
@@ -355,7 +363,10 @@ impl<'a> Reader<'a> {
                 break;
             }
         }
-        Some(Some(super::wire::WireSource { source_sequence }))
+        Some(Some(super::wire::WireSource {
+            source_sequence,
+            book_rows,
+        }))
     }
 
     fn opt_ascii_string(&mut self) -> Option<Option<String>> {
@@ -627,14 +638,12 @@ impl<'a> Reader<'a> {
         self.eat(b",\"quantity\":")?;
         let quantity = self.number()?;
         let side = self.side()?;
-        let mut trade_id_core_seq = None;
+        let mut trade_id = None;
         if self.eat(b",\"trade_id\":").is_some() {
             match self.peek()? {
                 b'"' => {
                     let bytes = self.string()?;
-                    trade_id_core_seq = std::str::from_utf8(bytes)
-                        .ok()
-                        .and_then(crate::atlas::parse_trade_core_seq);
+                    trade_id = std::str::from_utf8(bytes).ok();
                 }
                 b'0'..=b'9' => {
                     self.number()?;
@@ -642,12 +651,20 @@ impl<'a> Reader<'a> {
                 _ => return None,
             }
         }
+        let trade_ts_ns = if self.eat(b",\"trade_ts_ns\":").is_some() {
+            Some(i64::try_from(self.u64()?).ok()?)
+        } else {
+            None
+        };
         self.eat(b",\"type\":\"Trade\"}")?;
         Some(FlatUpdate::Trade {
             side,
             price,
             quantity,
-            trade_id_core_seq,
+            parsed_trade_id: trade_id
+                .filter(|id| trade_ts_ns.is_some() || id.starts_with("core:"))
+                .map(crate::trade_order::TradeText::from_str_inline),
+            trade_ts_ns,
         })
     }
 
