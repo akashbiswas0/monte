@@ -258,7 +258,8 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                     } else if scenario == Scenario::CancelRefused && status.starts_with("400") {
                         json!({"code":"INVALID_PARAMETER"})
                     } else if let (true, Scenario::Refused(_, code)) = (data.is_null(), scenario) {
-                        json!({"code":code,"data":null,"msg":"refused","errorParam":{}})
+                        // Words that name other reasons must not change the class.
+                        json!({"code":code,"data":null,"msg":"post only order size over rate limit","errorParam":{}})
                     } else if data.is_null() {
                         json!({"code":"POST_ONLY_WOULD_CROSS"})
                     } else {

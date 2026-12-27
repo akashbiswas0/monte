@@ -313,9 +313,12 @@ struct Session {
     unresolved: Option<String>,
 }
 
-fn reject(text: String) -> RejectReason {
+/// Classify by `code` alone. `msg` is free-form text that can name a size, a
+/// price or a rate limit in any refusal, so it is only carried for logs.
+fn reject(code: &str, msg: &str) -> RejectReason {
     use RejectReason::*;
-    let upper = text.to_ascii_uppercase().replace(' ', "_");
+    let text = format!("{code} {msg}");
+    let upper = code.to_ascii_uppercase();
     if upper.contains("POST_ONLY") || upper.contains("POSTONLY") {
         PostOnlyWouldCross(text)
     } else if upper.contains("RATE_LIMIT") || upper.contains("TOO_MANY") {
@@ -581,11 +584,10 @@ impl Session {
                 return Err(format!("ambiguous EdgeX create response {}", reply.code));
             }
             self.unresolved = None;
-            return refuse(reject(format!(
-                "{} {}",
-                reply.code,
-                reply.msg.unwrap_or_default()
-            )));
+            return refuse(reject(
+                &reply.code,
+                reply.msg.as_deref().unwrap_or_default(),
+            ));
         }
         match cmd {
             WorkerCommand::Submit(r) => {
