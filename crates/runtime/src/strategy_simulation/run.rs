@@ -7,6 +7,7 @@ use super::profile::{SimulationProfile, profile_start, record_profile_counter};
 use super::records::SimulationStateRecord;
 use super::{
     csv::write_state_csv_log,
+    feed_silence::{ReplayFeedSilence, silence_limit_ns},
     handler::{MultiSimulationReplayHandler, SimulationReplayHandler, SimulationStrategyCase},
     lookahead::{
         LookaheadReplayHandler, SimulatorLookaheadCursor, run_replay_with_simulator_lookahead,
@@ -24,9 +25,8 @@ use monte_core::{InstrumentId, SignalId, Timestamp};
 use monte_engine::{
     EventLoopClockConfig, FeedPolicyOverride, MarketDataEngine, MarketDataPacket,
     ResolvedFeedPolicy, VenueEventLoop, feed_policy_overrides_from_settings,
-    max_book_depth_bps_from_settings,
 };
-use monte_feed::DEFAULT_MAX_BOOK_DEPTH_BPS;
+use monte_market_data::instrument_metadata::is_external_venue;
 use monte_market_data::replay::{
     CONTINUOUS_REPLAY_WINDOW_NS, HistoricalArchiveSource, HistoricalFeedSource,
     HistoricalMarketDataReader, HistoricalReplayRun,
@@ -112,7 +112,7 @@ fn run_single_simulation(
         .include_markouts
         .then(|| FillMarkouts::for_engine(&engine));
     let timelines = simulator_timelines(spec);
-    let mut simulator = simulator_from_spec(spec, &engine)?;
+    let mut simulator = simulator_from_spec(spec, case, &engine)?;
     simulator.set_log_retention(false);
     let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
         .with_context(|| "failed to open simulation post-trade CSV logs")?;
@@ -139,6 +139,7 @@ fn run_single_simulation(
     )?;
     let mut handler =
         SimulationReplayHandler::new(runner, spec.start_ns, profile_enabled, markouts);
+    handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
@@ -241,6 +242,7 @@ fn run_single_simulation(
         run_summary
     };
     handler.finish_markouts(spec.end_ns);
+    handler.feed_silence.finish(spec.end_ns);
     replay.write_provenance_if_configured()?;
 
     if run_summary.packets_seen == 0 {
@@ -249,7 +251,11 @@ fn run_single_simulation(
     if handler.packets_in_window == 0 {
         bail!("historical replay loaded no packets in the requested simulation window");
     }
-    ensure_feeds_seeded("the strategy", handler.runner.engine.unseeded_feeds())?;
+    let engine = &handler.runner.engine;
+    ensure_feeds_seeded(
+        "the strategy",
+        engine.feeds_without_book_in(&engine.market_data),
+    )?;
 
     #[cfg(feature = "profiling")]
     let mut summary = summarize_single_case(&mut handler, &case.output, &spec.gas, &mut profile)?;
@@ -270,7 +276,67 @@ fn run_single_simulation(
     let state = &handler.runner.engine.strategy.state;
     summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
     summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
+    summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
+    summary.silent_feeds = handler.feed_silence.stats(|_| true);
     Ok(summary)
+}
+
+fn replay_feed_silence(spec: &SimulationSpec) -> Result<ReplayFeedSilence> {
+    Ok(ReplayFeedSilence::new(
+        combined_silence_limits_ns(&spec.strategy_cases, &spec.instruments)?,
+        external_feeds(&spec.strategy_cases, &spec.instruments)?,
+        spec.start_ns,
+    ))
+}
+
+/// The instruments replayed from an external archive, chosen by the strategy or,
+/// for an `EXT*` venue, by default.
+fn external_feeds(
+    cases: &[SimulationStrategyCaseSpec],
+    instruments: &[InstrumentId],
+) -> Result<BTreeSet<InstrumentId>> {
+    let sources = combined_feed_sources(cases, instruments)?;
+    let is_external = |instrument: &InstrumentId| match sources.get(instrument) {
+        Some(feed) => feed.source == HistoricalArchiveSource::External,
+        None => (instrument.as_str().split_once('.'))
+            .is_some_and(|(venue, _)| is_external_venue(venue)),
+    };
+    Ok(cases
+        .iter()
+        .flat_map(|case| case_instruments(case, instruments))
+        .filter(is_external)
+        .collect())
+}
+
+/// Each instrument's silence limit, in nanoseconds. Cases that read the same
+/// feed must agree on it: they share one `MarketDataEngine`, and with it the
+/// mark that says the feed is silent.
+fn combined_silence_limits_ns(
+    cases: &[SimulationStrategyCaseSpec],
+    spec_instruments: &[InstrumentId],
+) -> Result<BTreeMap<InstrumentId, u64>> {
+    let mut seen: BTreeMap<InstrumentId, (&str, u64)> = BTreeMap::new();
+    for case in cases {
+        for instrument in case_instruments(case, spec_instruments) {
+            let seconds = (case.strategy.feed_settings.get(&instrument))
+                .and_then(|settings| settings.max_feed_silence_seconds);
+            let limit_ns = silence_limit_ns(&instrument, seconds);
+            let (first_name, first_ns) = *seen
+                .entry(instrument.clone())
+                .or_insert((case.name.as_str(), limit_ns));
+            if first_ns != limit_ns {
+                bail!(
+                    "strategy case {} has a different feed_settings.{instrument}.max_feed_silence_seconds \
+                     than strategy case {first_name}; run them separately",
+                    case.name
+                );
+            }
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .map(|(instrument, (_, limit_ns))| (instrument, limit_ns))
+        .collect())
 }
 
 fn run_multi_simulation(
@@ -304,21 +370,17 @@ fn run_multi_simulation(
         spec.instruments.clone(),
         registry,
     )?;
-    // The shared engine holds the books every case reads, so it has to keep
-    // what the cases' feed configs ask it to keep.
-    market_data.set_max_book_depth_bps(combined_max_book_depth_bps(
-        &spec.strategy_cases,
-        &spec.instruments,
-    ));
     market_data.set_feed_policy_overrides(feed_policy_overrides);
     #[cfg(feature = "profiling")]
     market_data.set_profiling_enabled(profile.enabled());
 
+    let mut book_depths = BTreeMap::new();
     let mut cases = Vec::with_capacity(spec.strategy_cases.len());
     for (case, strategy) in spec.strategy_cases.iter().zip(&case_strategies) {
         let options = runtime_options(spec, case);
         let engine = StrategyEngine::from_config(strategy, &options, registry)
             .with_context(|| format!("failed to build strategy case {}", case.name))?;
+        add_book_depths(&mut book_depths, &case.name, &engine)?;
         for instrument in engine.strategy.traded_instruments() {
             market_data.set_feed_seed_on_scalar(&instrument, false);
         }
@@ -331,7 +393,7 @@ fn run_multi_simulation(
         let markouts = spec
             .include_markouts
             .then(|| FillMarkouts::for_engine(&engine));
-        let mut simulator = simulator_from_spec(spec, &engine)?;
+        let mut simulator = simulator_from_spec(spec, case, &engine)?;
         simulator.set_log_retention(false);
         let post_trade_sink = SimulationPostTradeSink::create(&case.output, &engine)
             .with_context(|| format!("failed to open post-trade CSV logs for {}", case.name))?;
@@ -342,6 +404,12 @@ fn run_multi_simulation(
             markouts,
         ));
     }
+    market_data.set_max_book_depth_bps(
+        book_depths
+            .into_iter()
+            .map(|(instrument, (_, depth))| (instrument, depth))
+            .collect(),
+    );
 
     let timelines = simulator_timelines(spec);
     let replay = replay_from_spec(spec, init_ns, replay_end_ns(spec, &timelines))?;
@@ -363,6 +431,7 @@ fn run_multi_simulation(
         profile_enabled,
         timelines.only_venue_time() || timelines.only_receive_time_without_lookahead(),
     );
+    handler.feed_silence = replay_feed_silence(spec)?;
     handler.settlements = spec.settlements.clone();
     let run_summary = if timelines.only_receive_time_without_lookahead() {
         #[cfg(feature = "profiling")]
@@ -479,6 +548,7 @@ fn run_multi_simulation(
         run_summary
     };
     handler.finish_markouts(spec.end_ns);
+    handler.feed_silence.finish(spec.end_ns);
     replay.write_provenance_if_configured()?;
 
     if run_summary.packets_seen == 0 {
@@ -489,7 +559,10 @@ fn run_multi_simulation(
     }
 
     for case in &handler.cases {
-        let unseeded = case.runner.engine.unseeded_feeds_in(&handler.market_data);
+        let unseeded = case
+            .runner
+            .engine
+            .feeds_without_book_in(&handler.market_data);
         ensure_feeds_seeded(&format!("strategy case {}", case.name), unseeded)?;
     }
 
@@ -505,6 +578,10 @@ fn run_multi_simulation(
         let state = &case.runner.engine.strategy.state;
         summary.funding_quote = spec.include_funding.then_some(state.funding_quote);
         summary.yield_quote = spec.include_yield.then_some(state.yield_quote);
+        summary.ignore_drawdown_limits = spec.ignore_drawdown_limits;
+        summary.silent_feeds = handler
+            .feed_silence
+            .stats(|instrument| case.reads_feed(instrument));
         summaries.insert(case.name.clone(), summary);
     }
 
@@ -757,22 +834,30 @@ fn runtime_options(
 /// instrument a `gas` entry prices MON by.
 fn simulator_from_spec(
     spec: &SimulationSpec,
+    case: &SimulationStrategyCaseSpec,
     engine: &StrategyEngine,
 ) -> Result<MultiInstrumentOrderBookExchangeSimulator> {
     check_gas_marks(&spec.gas, engine.pnl_mark_signals.keys())?;
-    let mut simulator = MultiInstrumentOrderBookExchangeSimulator::new(simulator_configs(spec))?;
+    let mut simulator =
+        MultiInstrumentOrderBookExchangeSimulator::new(simulator_configs(spec, case))?;
     for (instrument, gas) in &spec.gas {
         simulator = simulator.with_gas_limits(instrument.clone(), gas.limits())?;
+    }
+    for configured in &case.simulators {
+        if let Some(trace) = &configured.latency_trace {
+            simulator = simulator.with_latency_trace(&configured.instrument, trace.clone())?;
+        }
     }
     Ok(simulator)
 }
 
-fn simulator_configs(
-    spec: &SimulationSpec,
-) -> impl Iterator<Item = (InstrumentId, OrderBookExchangeSimulatorConfig)> + '_ {
-    spec.simulators.iter().map(|simulator| {
+fn simulator_configs<'a>(
+    spec: &'a SimulationSpec,
+    case: &'a SimulationStrategyCaseSpec,
+) -> impl Iterator<Item = (InstrumentId, OrderBookExchangeSimulatorConfig)> + 'a {
+    case.simulators.iter().map(|simulator| {
         let config = OrderBookExchangeSimulatorConfig {
-            fees: spec.fees[&simulator.instrument],
+            fees: case.fees[&simulator.instrument],
             split_maker_taker: simulator.order_entry_mode
                 == super::spec::OrderEntryMode::SplitMakerTaker,
             lighter_account_type: simulator.account_type.map(Into::into),
@@ -817,7 +902,11 @@ struct SimulatorTimelines {
 fn simulator_timelines(spec: &SimulationSpec) -> SimulatorTimelines {
     let mut timelines = BTreeSet::new();
     let mut venue_time_instruments = BTreeSet::new();
-    for (instrument, config) in simulator_configs(spec) {
+    for (instrument, config) in spec
+        .strategy_cases
+        .iter()
+        .flat_map(|case| simulator_configs(spec, case))
+    {
         if config.timeline() == SimulatorTimeline::Venue {
             venue_time_instruments.insert(instrument);
         }
@@ -908,35 +997,41 @@ fn replay_end_ns(spec: &SimulationSpec, timelines: &SimulatorTimelines) -> Times
         .saturating_add(timelines.max_receive_lookahead_ns())
 }
 
-/// Each instrument's `max_book_depth_bps` across the cases that read it. The
-/// widest wins, so no case is handed a book shallower than it asked for.
-fn combined_max_book_depth_bps(
-    cases: &[SimulationStrategyCaseSpec],
-    spec_instruments: &[InstrumentId],
-) -> BTreeMap<InstrumentId, Option<f64>> {
-    let mut combined: BTreeMap<InstrumentId, Option<f64>> = BTreeMap::new();
-    for case in cases {
-        let configured = max_book_depth_bps_from_settings(&case.strategy.feed_settings);
-        for instrument in case_instruments(case, spec_instruments) {
-            let limit = configured
-                .get(&instrument)
-                .copied()
-                .unwrap_or(Some(DEFAULT_MAX_BOOK_DEPTH_BPS));
-            match combined.entry(instrument) {
-                Entry::Vacant(entry) => {
-                    entry.insert(limit);
-                }
-                Entry::Occupied(mut entry) => {
-                    let widest = match (*entry.get(), limit) {
-                        (None, _) | (_, None) => None,
-                        (Some(left), Some(right)) => Some(left.max(right)),
-                    };
-                    entry.insert(widest);
+/// Each book's depth in a batch, with the first case to read it.
+type BatchBookDepths = BTreeMap<InstrumentId, (String, Option<f64>)>;
+
+/// Add the depth `case` keeps of each book it reads. Cases share one book per
+/// instrument, so one that keeps a different depth is refused: it would
+/// price against a book it did not ask for.
+fn add_book_depths(
+    depths: &mut BatchBookDepths,
+    case: &str,
+    engine: &StrategyEngine,
+) -> Result<()> {
+    let describe =
+        |depth: Option<f64>| depth.map_or("every level".to_owned(), |bps| format!("{bps} bps"));
+    for (instrument, feed) in engine.market_data.feeds.iter() {
+        let depth = feed.max_book_depth_bps();
+        match depths.entry(instrument.clone()) {
+            Entry::Vacant(entry) => {
+                entry.insert((case.to_owned(), depth));
+            }
+            Entry::Occupied(entry) => {
+                let (first_case, first_depth) = entry.get();
+                if *first_depth != depth {
+                    bail!(
+                        "strategy case {case} keeps {} of the {instrument} book, but strategy \
+                         case {first_case} keeps {}: a batch shares one book per instrument, so \
+                         give every case the same feed_settings.{instrument}.max_book_depth_bps, \
+                         or run them in separate batches",
+                        describe(depth),
+                        describe(*first_depth),
+                    );
                 }
             }
         }
     }
-    combined
+    Ok(())
 }
 
 fn case_instruments(
@@ -1062,7 +1157,7 @@ fn historical_feed_source_from_settings(settings: &FeedSettings) -> Option<Histo
     }
 }
 
-fn combined_feed_sources(
+pub(super) fn combined_feed_sources(
     cases: &[SimulationStrategyCaseSpec],
     instruments: &[InstrumentId],
 ) -> Result<BTreeMap<InstrumentId, HistoricalFeedSource>> {
@@ -1167,6 +1262,8 @@ mod tests {
             strategy,
             output: OutputSpec::default(),
             starting_positions: BTreeMap::new(),
+            simulators: Vec::new(),
+            fees: BTreeMap::new(),
         }
     }
 
@@ -1254,9 +1351,7 @@ mod tests {
     }
 
     #[test]
-    fn combined_max_book_depth_is_the_widest_any_case_reading_the_feed_asked_for() {
-        let btc = InstrumentId::from("COINBASE.BTCUSD");
-        let instruments = [InstrumentId::from("KURU2.MONUSDC"), btc.clone()];
+    fn a_batch_refuses_cases_that_keep_different_depths_of_a_book() {
         let reads_btc =
             |name, settings| make_case(name, &["KURU2.MONUSDC", "COINBASE.BTCUSD"], settings);
         let capped_at = |name, bps: f64| {
@@ -1265,25 +1360,67 @@ mod tests {
                 json!({"COINBASE.BTCUSD": {"max_book_depth_bps": bps}}),
             )
         };
-        let depth = |cases: &[SimulationStrategyCaseSpec]| {
-            combined_max_book_depth_bps(cases, &instruments)[&btc]
+        let check = |cases: &[SimulationStrategyCaseSpec]| -> Result<(), String> {
+            let options = RuntimeBuildOptions::new(0.01);
+            let registry = SignalRegistry::with_builtins();
+            let mut depths = BTreeMap::new();
+            for case in cases {
+                let engine =
+                    StrategyEngine::from_config(&case.strategy, &options, &registry).unwrap();
+                add_book_depths(&mut depths, &case.name, &engine)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
         };
 
-        assert_eq!(
-            depth(&[capped_at("5", 5.0), capped_at("50", 50.0)]),
-            Some(50.0)
-        );
-        assert_eq!(depth(&[capped_at("5", 5.0), capped_at("all", 0.0)]), None);
-
+        // A case that sets no depth keeps the default 200 bps.
         let unset = reads_btc("unset", json!({}));
+        assert_eq!(check(&[unset.clone(), capped_at("200", 200.0)]), Ok(()));
         assert_eq!(
-            depth(&[capped_at("5", 5.0), unset.clone()]),
-            Some(DEFAULT_MAX_BOOK_DEPTH_BPS)
+            check(&[unset.clone(), capped_at("5", 5.0)]).unwrap_err(),
+            "strategy case 5 keeps 5 bps of the COINBASE.BTCUSD book, but strategy case unset \
+             keeps 200 bps: a batch shares one book per instrument, so give every case the same \
+             feed_settings.COINBASE.BTCUSD.max_book_depth_bps, or run them in separate batches"
         );
-        assert_eq!(depth(&[unset, capped_at("500", 500.0)]), Some(500.0));
+        let error = check(&[capped_at("all", 0.0), unset.clone()]).unwrap_err();
+        assert!(error.contains("case all keeps every level"), "{error}");
 
+        // A case that does not read the book has no say in its depth, and a
+        // venue whose feeds are never trimmed ignores the setting.
         let kuru_only = make_case("kuru_only", &["KURU2.MONUSDC"], json!({}));
-        assert_eq!(depth(&[capped_at("5", 5.0), kuru_only]), Some(5.0));
+        assert_eq!(check(&[capped_at("5", 5.0), kuru_only]), Ok(()));
+        let kuru_set = reads_btc(
+            "kuru_set",
+            json!({"KURU2.MONUSDC": {"max_book_depth_bps": 5}}),
+        );
+        assert_eq!(check(&[unset, kuru_set]), Ok(()));
+    }
+
+    #[test]
+    fn cases_reading_one_feed_must_agree_on_its_silence_limit() {
+        let feed = InstrumentId::from("BINANCE.BTCUSDT");
+        let instruments = [feed.clone(), InstrumentId::from("OKX.BTCUSDT")];
+        let limit = |seconds: f64| {
+            serde_json::json!({"BINANCE.BTCUSDT": {"max_feed_silence_seconds": seconds}})
+        };
+        let two = make_case("two", &["BINANCE.BTCUSDT"], limit(2.0));
+        let thirty = make_case("thirty", &["BINANCE.BTCUSDT"], limit(30.0));
+        let unset = make_case("unset", &["BINANCE.BTCUSDT"], serde_json::json!({}));
+        let other_feed = make_case("other", &["OKX.BTCUSDT"], serde_json::json!({}));
+
+        let combined =
+            combined_silence_limits_ns(&[two.clone(), other_feed], &instruments).unwrap();
+        assert_eq!(combined[&feed], 2_000_000_000);
+        // Setting the default is the same as leaving it out.
+        combined_silence_limits_ns(&[thirty, unset.clone()], &instruments).unwrap();
+        let error = combined_silence_limits_ns(&[two, unset], &instruments).unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "strategy case unset has a different \
+                 feed_settings.BINANCE.BTCUSDT.max_feed_silence_seconds than strategy case two"
+            ),
+            "{error}"
+        );
     }
 
     #[test]
@@ -1333,7 +1470,7 @@ mod tests {
             json!({
                 "BINANCE.BTCUSDT": {
                     "seeding_mode": "wait_for_snapshot",
-                    "trades_lead_the_book": true,
+                    "trades_lead_the_book": false,
                     "caps_book_depth": true
                 }
             }),
@@ -1381,6 +1518,23 @@ mod tests {
     }
 
     #[test]
+    fn external_feeds_are_those_replayed_from_an_external_archive() {
+        let case = make_case(
+            "case",
+            &["KURU2.MONUSDC", "CRYSTAL.MONUSDC", "COINBASE.MONUSD", "EXT_MODEL.MONUSDC"],
+            json!({
+                "KURU2.MONUSDC": {"archive_source": "external"},
+                "COINBASE.MONUSD": {"archive_channel": "bbo"},
+            }),
+        );
+        let external = ["KURU2.MONUSDC", "COINBASE.MONUSD", "EXT_MODEL.MONUSDC"];
+        assert_eq!(
+            external_feeds(&[case], &[]).unwrap(),
+            external.map(InstrumentId::from).into()
+        );
+    }
+
+    #[test]
     fn implicit_feeds_cannot_inherit_another_cases_archive() {
         let instruments = [InstrumentId::from("BINANCE.BTCUSDT")];
         for omitted in [true, false] {
@@ -1397,5 +1551,314 @@ mod tests {
             let err = combined_feed_sources(&[external, native], &instruments).unwrap_err();
             assert!(err.to_string().contains("BINANCE.BTCUSDT"));
         }
+    }
+
+    #[test]
+    fn per_case_simulators_in_one_batch_match_separate_runs() {
+        use std::path::Path;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let registry = SignalRegistry::with_builtins();
+
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let sim_fixtures = repo_root.join("tests/fixtures/simulations");
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = std::env::temp_dir().join(format!("monte-per-case-batch-{id}"));
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        let recorded_venue = |latency_ms: u64| {
+            json!({"instrument": "BYBIT.BTCUSDTP", "latency_model": {
+                "type": "recorded_venue",
+                "alo_submit": [[1_792_981_830_000_000_000_u64, latency_ms * 1_000_000]],
+                "fallback_non_alo_submit_ms": latency_ms,
+                "fallback_cancel_ms": latency_ms,
+                "fallback_response_ms": 5,
+            }})
+        };
+        let cases_to_verify: Vec<(&str, &str, Vec<(&str, serde_json::Value)>)> = vec![
+            // Level venue + mixed receive time and venue time in one batch.
+            (
+                "bybit_level_and_mixed_clocks",
+                "bybit_btcusdtp_2026-10-26_023020_023120",
+                vec![
+                    (
+                        "recv_power",
+                        json!({"instrument": "BYBIT.BTCUSDTP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 50, "non_alo_submit_ms": 50, "cancel_ms": 50}}),
+                    ),
+                    (
+                        "recv_risk_averse",
+                        json!({"instrument": "BYBIT.BTCUSDTP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 50, "non_alo_submit_ms": 50, "cancel_ms": 50}, "level_queue_model": {"type": "risk_averse"}}),
+                    ),
+                    (
+                        "venue_power",
+                        json!({"instrument": "BYBIT.BTCUSDTP", "latency_model": {"type": "constant_venue", "alo_submit_ms": 45, "non_alo_submit_ms": 45, "cancel_ms": 45, "response_ms": 5}}),
+                    ),
+                ],
+            ),
+            // Order-by-order venue (KURU2).
+            (
+                "kuru2_order_by_order",
+                "kuru2_monusdc_20261204",
+                vec![
+                    (
+                        "fast",
+                        json!({"instrument": "KURU2.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 50, "non_alo_submit_ms": 50, "cancel_ms": 50}}),
+                    ),
+                    (
+                        "slow",
+                        json!({"instrument": "KURU2.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 400, "non_alo_submit_ms": 400, "cancel_ms": 400}}),
+                    ),
+                ],
+            ),
+            // A peer's private packets must not wake a zero-latency case, nor
+            // one with another lookahead.
+            (
+                "kuru2_zero_latency_and_lookaheads",
+                "kuru2_monusdc_20261204",
+                vec![
+                    (
+                        "instant",
+                        json!({"instrument": "KURU2.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0, "fill_delta_vs_md_ms": 0}}),
+                    ),
+                    (
+                        "ahead_50",
+                        json!({"instrument": "KURU2.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 50, "non_alo_submit_ms": 50, "cancel_ms": 50, "fill_delta_vs_md_ms": -50}}),
+                    ),
+                    (
+                        "ahead_200",
+                        json!({"instrument": "KURU2.MONUSDC", "latency_model": {"type": "constant_receive", "alo_submit_ms": 200, "non_alo_submit_ms": 200, "cancel_ms": 200, "fill_delta_vs_md_ms": -200}}),
+                    ),
+                ],
+            ),
+            // Each case replays its own recorded latency, not the batch's.
+            (
+                "bybit_recorded_latency",
+                "bybit_btcusdtp_2026-10-26_023020_023120",
+                vec![
+                    ("recorded_fast", recorded_venue(5)),
+                    ("recorded_slow", recorded_venue(400)),
+                    (
+                        "instant",
+                        json!({"instrument": "BYBIT.BTCUSDTP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}),
+                    ),
+                ],
+            ),
+            // Kraken Futures.
+            (
+                "kraken_futures",
+                "kraken_futures_btcusdp_2026-12-20",
+                vec![
+                    (
+                        "fast",
+                        json!({"instrument": "KRAKEN.BTCUSDP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 20, "non_alo_submit_ms": 20, "cancel_ms": 20}}),
+                    ),
+                    (
+                        "cautious",
+                        json!({"instrument": "KRAKEN.BTCUSDP", "latency_model": {"type": "constant_receive", "alo_submit_ms": 150, "non_alo_submit_ms": 150, "cancel_ms": 150}, "level_queue_model": {"type": "risk_averse"}}),
+                    ),
+                ],
+            ),
+        ];
+
+        for (label, fixture_name, scenarios) in cases_to_verify {
+            let fixture_dir = sim_fixtures.join(fixture_name);
+            let mut base_spec: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(fixture_dir.join("simulation.json")).unwrap(),
+            )
+            .unwrap();
+            let strategy_path = fixture_dir.join(base_spec["strategy_path"].as_str().unwrap());
+            let market_data_root = repo_root.join(base_spec["market_data_root"].as_str().unwrap());
+            base_spec["market_data_root"] = json!(market_data_root.to_str().unwrap());
+
+            let run_dir = scratch.join(label);
+            std::fs::create_dir_all(&run_dir).unwrap();
+
+            // Build one mixed batch.
+            let mut batch_spec = base_spec.clone();
+            batch_spec.as_object_mut().unwrap().remove("strategy_path");
+            batch_spec.as_object_mut().unwrap().remove("output");
+            batch_spec.as_object_mut().unwrap().remove("simulator");
+            batch_spec["simulators"] = json!([scenarios[0].1.clone()]);
+            let mut strategy_cases = Vec::new();
+            for (name, sim) in &scenarios {
+                let out_dir = run_dir.join("batch").join(name);
+                std::fs::create_dir_all(&out_dir).unwrap();
+                strategy_cases.push(json!({
+                    "name": name,
+                    "strategy_path": strategy_path.to_str().unwrap(),
+                    "simulators": [sim],
+                    "output": {
+                        "fills_csv": out_dir.join("fills.csv").to_str().unwrap(),
+                        "responses_csv": out_dir.join("responses.csv").to_str().unwrap(),
+                        "summary_json": out_dir.join("summary.json").to_str().unwrap(),
+                    }
+                }));
+            }
+            batch_spec["strategy_cases"] = json!(strategy_cases);
+            let batch_path = run_dir.join("batch_simulation.json");
+            std::fs::write(&batch_path, serde_json::to_string_pretty(&batch_spec).unwrap())
+                .unwrap();
+            let batch_summary = run_simulation(
+                SimulationSpec::from_path(&batch_path).unwrap(),
+                false,
+                &registry,
+            )
+            .unwrap();
+
+            // Run each scenario separately and compare every output byte-for-byte.
+            for (name, sim) in &scenarios {
+                let out_dir = run_dir.join("separate").join(name);
+                std::fs::create_dir_all(&out_dir).unwrap();
+                let mut single_spec = base_spec.clone();
+                single_spec["strategy_path"] = json!(strategy_path.to_str().unwrap());
+                single_spec.as_object_mut().unwrap().remove("simulators");
+                single_spec["simulator"] = sim.clone();
+                single_spec["output"] = json!({
+                    "fills_csv": out_dir.join("fills.csv").to_str().unwrap(),
+                    "responses_csv": out_dir.join("responses.csv").to_str().unwrap(),
+                    "summary_json": out_dir.join("summary.json").to_str().unwrap(),
+                });
+                let single_path = run_dir.join(format!("single_{name}.json"));
+                std::fs::write(
+                    &single_path,
+                    serde_json::to_string_pretty(&single_spec).unwrap(),
+                )
+                .unwrap();
+                let single_summary = run_simulation(
+                    SimulationSpec::from_path(&single_path).unwrap(),
+                    false,
+                    &registry,
+                )
+                .unwrap();
+
+                let batch_dir = run_dir.join("batch").join(name);
+                for file in ["fills.csv", "responses.csv", "summary.json"] {
+                    let expected = std::fs::read_to_string(out_dir.join(file)).unwrap();
+                    let actual = std::fs::read_to_string(batch_dir.join(file)).unwrap();
+                    assert_eq!(actual, expected, "{label}/{name}/{file} differed");
+                }
+                let batch_json: serde_json::Value = serde_json::to_value(&batch_summary).unwrap();
+                let single_json: serde_json::Value = serde_json::to_value(&single_summary).unwrap();
+                assert_eq!(
+                    batch_json["strategies"][*name], single_json,
+                    "{label}/{name} summary differed"
+                );
+            }
+        }
+
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn per_case_lighter_account_types_charge_different_fees_in_one_batch() {
+        use std::path::Path;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let registry = SignalRegistry::with_builtins();
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let fixture_dir = repo_root.join(
+            "tests/fixtures/simulations/lighter_btcusdcp_2026-10-26_023020_023120",
+        );
+        let mut base_spec: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(fixture_dir.join("simulation.json")).unwrap(),
+        )
+        .unwrap();
+        let strategy_path = fixture_dir.join(base_spec["strategy_path"].as_str().unwrap());
+        let market_data_root = repo_root.join(base_spec["market_data_root"].as_str().unwrap());
+        base_spec["market_data_root"] = json!(market_data_root.to_str().unwrap());
+
+        let id = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch = std::env::temp_dir().join(format!("monte-lighter-per-case-fees-{id}"));
+        std::fs::create_dir_all(&scratch).unwrap();
+
+        // Use explicit ALO/non-ALO latencies so both account types have identical
+        // timings and differ ONLY in their fee tier (standard = 0 bps vs premium > 0).
+        let standard_sim = json!({
+            "instrument": "LIGHTER.BTCUSDCP",
+            "latency_model": {
+                "type": "constant_receive",
+                "alo_submit_ms": 50,
+                "non_alo_submit_ms": 50,
+                "cancel_ms": 50
+            },
+            "account_type": "standard"
+        });
+        let premium_sim = json!({
+            "instrument": "LIGHTER.BTCUSDCP",
+            "latency_model": {
+                "type": "constant_receive",
+                "alo_submit_ms": 50,
+                "non_alo_submit_ms": 50,
+                "cancel_ms": 50
+            },
+            "account_type": "premium"
+        });
+
+        let mut batch_spec = base_spec.clone();
+        batch_spec.as_object_mut().unwrap().remove("strategy_path");
+        batch_spec.as_object_mut().unwrap().remove("output");
+        batch_spec.as_object_mut().unwrap().remove("simulator");
+        batch_spec["simulators"] = json!([standard_sim.clone()]);
+        batch_spec["strategy_cases"] = json!([
+            {
+                "name": "standard",
+                "strategy_path": strategy_path.to_str().unwrap(),
+                "simulators": [standard_sim.clone()],
+                "output": {
+                    "fills_csv": scratch.join("standard/fills.csv").to_str().unwrap(),
+                    "summary_json": scratch.join("standard/summary.json").to_str().unwrap(),
+                }
+            },
+            {
+                "name": "premium",
+                "strategy_path": strategy_path.to_str().unwrap(),
+                "simulators": [premium_sim.clone()],
+                "output": {
+                    "fills_csv": scratch.join("premium/fills.csv").to_str().unwrap(),
+                    "summary_json": scratch.join("premium/summary.json").to_str().unwrap(),
+                }
+            }
+        ]);
+        std::fs::create_dir_all(scratch.join("standard")).unwrap();
+        std::fs::create_dir_all(scratch.join("premium")).unwrap();
+        let batch_path = scratch.join("batch.json");
+        std::fs::write(&batch_path, serde_json::to_string_pretty(&batch_spec).unwrap()).unwrap();
+
+        let summary = run_simulation(
+            SimulationSpec::from_path(&batch_path).unwrap(),
+            false,
+            &registry,
+        )
+        .unwrap();
+        let summary_json = serde_json::to_value(&summary).unwrap();
+        let std_pnl = summary_json["strategies"]["standard"]["pnl"].as_f64().unwrap();
+        let prem_pnl = summary_json["strategies"]["premium"]["pnl"].as_f64().unwrap();
+        let std_fills = std::fs::read_to_string(scratch.join("standard/fills.csv")).unwrap();
+        let prem_fills = std::fs::read_to_string(scratch.join("premium/fills.csv")).unwrap();
+
+        // Both cases must actually fill, and premium must pay fees that standard does not,
+        // so both fills.csv and pnl differ even though latencies are identical.
+        assert!(std_fills.lines().count() > 1, "expected fills on Lighter fixture");
+        assert_ne!(std_fills, prem_fills, "expected different fee_quote in fills.csv");
+        assert!(
+            (std_pnl - prem_pnl).abs() > 1e-6,
+            "expected different PnL for standard ({std_pnl}) vs premium ({prem_pnl})"
+        );
+
+        std::fs::remove_dir_all(scratch).unwrap();
     }
 }

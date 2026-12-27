@@ -38,7 +38,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 | **Order IDs** | CLOB-assigned `orderID` returned synchronously by `POST /order`; cancels address `DELETE /order` (`{"orderID": ...}`) |
 | **Order types & TIF** | Limit `Gtc` -> `"GTC"`, `Ioc` -> `"FAK"` (Fill-and-Kill, Polymarket's name for IOC); `post_only: true` sets `postOnly: true` on `GTC` (rejected locally on `FAK`) |
 | **Post-only** | Crossing post-only orders return `"invalid post-only order: crosses book"` (mapped to `PostOnlyWouldCross`); `503` with `post_only_mode` during NEX restart windows also maps to `PostOnlyWouldCross` as a definitive reject |
-| **IOC** | An unmatched `FAK` expires: refused with HTTP `400` (`no orders found to match with FAK order`) it emits `Expired`, not counted as a submit rejection; answered with `status: "unmatched"` or `"canceled"` it emits `Accepted` followed by `Expired` |
+| **IOC** | An unmatched `FAK` expires: refused with HTTP `400` (`no orders found to match with FAK order`) it emits `Expired`, not counted as a submit rejection; answered with `status: "unmatched"` or `"canceled"` it emits `Accepted` followed by `Expired`. A buy [spends the USDC](https://docs.polymarket.com/trading/place-orders) of its quantity at its limit price, so a fill below the limit brings more shares than ordered and can take the position past a limit by that much. The simulator fills only the quantity |
 | **Modify** | Unsupported (`ModifySupport::Unsupported`); `Replace` requests are rejected locally with `InvalidOrder` |
 | **Price grid** | Supports Polymarket's six tick sizes (`0.1`, `0.01`, `0.005`, `0.0025`, `0.001`, `0.0001`) with prices strictly in `(0, 1)`; off-tick or out-of-range prices are rejected locally (`InvalidPrice`) |
 | **Size limits** | Must be aligned to `0.01`-share lots (`100` units/share) and `>= min_order_size` locally before signing (`InvalidSize`), matching `recorded_size_rules` in simulation |
@@ -54,7 +54,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 
 ## Position and Margin
 
-- **Spot outcome shares:** requires `target_base_quantity` in `runtime.json`. Starting position is the account's `CONDITIONAL` share balance (`GET /balance-allowance?asset_type=CONDITIONAL&token_id=...`) minus `target_base_quantity` (see [Position At Startup](../../operations/live-strategies.md#position-at-startup)).
+- **Spot outcome shares:** requires `target_base_quantity` in `runtime.json`. Starting position is the account's `CONDITIONAL` share balance (`GET /balance-allowance?asset_type=CONDITIONAL&token_id=...`, or `CONDITIONAL-V2` for a Protocol V2 position) minus `target_base_quantity` (see [Position At Startup](../../operations/live-strategies.md#position-at-startup)).
 - **Wallet balance telemetry:** reports `[instrument ("deposited"), "USDC" ("deposited")]` via `GET /balance-allowance`.
 - **One account, one strategy:** wallet locks claim the API key fingerprint, EOA signing address, and (when distinct) smart-wallet `funder_address`; `KeyUse::Unshared` prevents sharing keys across venues in a multi-venue strategy.
 

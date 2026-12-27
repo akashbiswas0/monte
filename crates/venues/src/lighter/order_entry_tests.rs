@@ -1,4 +1,7 @@
-use super::live::{LighterKeyMode, LighterLiveConfig, RecoveryLimits, Rest, spawn_live_venue_with};
+use super::live::{
+    LighterKeyMode, LighterLiveConfig, RecoveryLimits, Rest, connect_lighter_live_venue,
+    spawn_live_venue_with,
+};
 use super::orders::recovery::Recovery;
 use super::orders::{
     CancelAction, ClientIndex, LighterOrders, MAX_BATCH, OutgoingBatch, SendReply,
@@ -639,7 +642,8 @@ fn a_refused_batch_rejects_its_orders_and_gives_back_its_nonces() {
     );
     assert_eq!(refused.len(), 2);
     assert!(
-        matches!(&refused[0], OrderEvent::CancelRejected { internal_order_id, reason: RejectReason::VenueError(_), .. } if internal_order_id.as_str() == "o1")
+        matches!(&refused[0], OrderEvent::CancelRejected { internal_order_id, reason: RejectReason::BatchRolledBack, .. } if internal_order_id.as_str() == "o1"),
+        "{refused:?}"
     );
     assert!(
         matches!(&refused[1], OrderEvent::Rejected { internal_order_id, reason: RejectReason::VenueError(text), .. } if internal_order_id.as_str() == "o2" && text.contains("21739"))
@@ -673,6 +677,43 @@ fn a_refused_batch_rejects_its_orders_and_gives_back_its_nonces() {
     assert!(!orders.can_send());
     orders.set_next_nonce(77);
     assert_eq!(txs(&take(&mut orders))[0].1["Nonce"], 77);
+}
+
+/// A cancel keeps the venue's reason when no placement shared its batch, and
+/// when the refusal was not about an order: a rate limit covers the whole
+/// batch.
+#[test]
+fn a_refused_cancel_keeps_a_reason_of_its_own() {
+    for (code, with_placement, expected) in [
+        (21605, false, "VenueError"),
+        (23000, true, "RateLimited"),
+        (21104, true, "NotSent"),
+    ] {
+        let mut orders = orders();
+        resting(&mut orders, "o1", 281_474_976_710_700);
+        orders.cancel(&cancel("o1"));
+        if with_placement {
+            orders
+                .submit(&submit("o2", Side::Buy, 0.0097, 2500.0), NOW)
+                .unwrap();
+        }
+        take(&mut orders);
+        let refused = plain(
+            orders
+                .on_send_reply(
+                    SendReply::Refused {
+                        code: Some(code),
+                        message: "refused".into(),
+                    },
+                    NOW,
+                )
+                .unwrap(),
+        );
+        assert!(
+            matches!(&refused[0], OrderEvent::CancelRejected { reason, .. } if format!("{reason:?}").starts_with(expected)),
+            "code {code}: {refused:?}"
+        );
+    }
 }
 
 /// The venue refusing our signature means signing is broken: fatal.
@@ -2067,6 +2108,34 @@ fn queued_submits_go_out_in_one_sendtxbatch() {
         .map(|(_, info)| info["Nonce"].as_i64().unwrap())
         .collect();
     assert_eq!(nonces, vec![50, 51, 52]);
+}
+
+/// An ECDSA key, which Lighter lists by its checksummed address, starts and
+/// signs orders with 64 bytes.
+#[test]
+fn an_ecdsa_api_key_starts_and_trades() {
+    let socket = MockSocket::start();
+    let api = MockApi::start();
+    api.reply(
+        "apikeys",
+        json!({"code": 200, "api_keys": [
+            {"account_index": ACCOUNT, "api_key_index": API_KEY, "nonce": 40, "key_type": 1,
+             "public_key": "0xc7cddbf948d1F78144306Ac73F197482fe035C2a"},
+        ]}),
+    );
+    let mut config = live_config(&socket, &api);
+    config.api_private_key_hex = format!("0x{:064x}", 1);
+    let mut venue = connect_lighter_live_venue(config).unwrap();
+    socket.expect_subscription("account_tx");
+    venue
+        .submit(submit("o1", Side::Buy, 0.0098, 2500.0))
+        .unwrap();
+    let (_, order) = socket.expect_send().txs().remove(0);
+    let signature = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        order["Sig"].as_str().unwrap(),
+    );
+    assert_eq!(signature.unwrap().len(), 64);
 }
 
 #[test]

@@ -1508,6 +1508,10 @@ pub struct MultiLevelBookUpdate {
     /// Absent on other venues, unclassified changes and older envelopes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pendle_redraw: Option<PendleRedraw>,
+    /// PT the pool paid out in a `Swap`, negative when it took PT in. Absent
+    /// in envelopes from before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pendle_pt_out: Option<f64>,
 }
 
 impl MultiLevelBookUpdate {
@@ -1520,6 +1524,7 @@ impl MultiLevelBookUpdate {
             timestamp,
             updates,
             pendle_redraw: None,
+            pendle_pt_out: None,
         }
     }
 }
@@ -1697,6 +1702,10 @@ pub struct FeedTradeUpdate<'a> {
     /// Quantity the feed already removed at the trade's price, on a venue
     /// whose trades lead its book. Zero when the trade left that level alone.
     pub book_reduction: f64,
+    /// False for an off-book trade, such as one that filled a Retail Price
+    /// Improvement order. No visible level shrinks because of it, so a signal
+    /// must not match it to a book reduction.
+    pub book_trade: bool,
 }
 
 impl<'a> FeedTradeUpdate<'a> {
@@ -1705,6 +1714,7 @@ impl<'a> FeedTradeUpdate<'a> {
             feed,
             update,
             book_reduction: 0.0,
+            book_trade: true,
         }
     }
 }

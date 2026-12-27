@@ -61,6 +61,7 @@ from monte.strategy import (
     StrategySimulation,
     StrategySimulationBatch,
 )
+from monte.strategy.simulation import emit_simulation_warnings
 from monte._hashing import canonical_json_digest
 from monte._subprocess import (
     DEFAULT_SERVICE_USER,
@@ -849,7 +850,7 @@ class RemoteHistoricalResearchClient:
             )
 
             remote_start = time.perf_counter()
-            runner(
+            completed = runner(
                 self._ssh_argv(
                     _join_remote_commands_in_dir(
                         str(self.config.repo_path),
@@ -892,11 +893,12 @@ class RemoteHistoricalResearchClient:
             flush=True,
         )
         summary = _read_json(local_output.directory / "summary.json")
+        emit_simulation_warnings(completed.stderr)
         return SimulationResult(
             summary=summary,
             output=local_output,
             stdout=json.dumps(summary, separators=(",", ":")),
-            stderr="",
+            stderr=completed.stderr,
         )
 
     def run_simulation_batch(
@@ -981,7 +983,7 @@ class RemoteHistoricalResearchClient:
             )
 
             remote_start = time.perf_counter()
-            runner(
+            completed = runner(
                 self._ssh_argv(
                     _join_remote_commands_in_dir(
                         str(self.config.repo_path),
@@ -1031,11 +1033,12 @@ class RemoteHistoricalResearchClient:
             flush=True,
         )
         summary = _read_json(_local_simulation_batch_summary_path(local_outputs))
+        emit_simulation_warnings(completed.stderr)
         return SimulationBatchResult(
             summary=summary,
             outputs=local_outputs,
             stdout=json.dumps(summary, separators=(",", ":")),
-            stderr="",
+            stderr=completed.stderr,
         )
 
     def prefetch_funding(
@@ -1904,8 +1907,23 @@ def _simulation_prefetch_end(payload: JsonObject) -> int:
     Matches `replay_end_ns` in `crates/runtime/src/strategy_simulation/run.rs`:
     a negative `fill_delta_vs_md_ms` reads that far past `end_ns`.
     """
-    simulators = payload.get("simulators") or [payload.get("simulator") or {}]
-    lookahead_ms = max(-simulator.get("fill_delta_vs_md_ms", 0) for simulator in simulators)
+    shared = payload.get("simulators") or [payload.get("simulator") or {}]
+    cases = payload.get("strategy_cases") or []
+    if cases:
+        simulators = [
+            simulator
+            for case in cases
+            for simulator in (case.get("simulators") or shared)
+        ]
+    else:
+        simulators = shared
+    lookahead_ms = max(
+        (
+            -simulator.get("latency_model", {}).get("fill_delta_vs_md_ms", 0)
+            for simulator in simulators
+        ),
+        default=0,
+    )
     return parse_timestamp_ns(payload["end_ns"]) + max(0, lookahead_ms) * 1_000_000
 
 

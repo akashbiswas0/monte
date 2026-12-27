@@ -41,7 +41,7 @@ use monte_core::{InstrumentId, Side, SignalId};
 use monte_feed::{Feed, FeedBookUpdate, FeedMultiLevelBookUpdate, FeedTradeUpdate, TradeUpdate};
 
 use crate::{
-    BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
+    BookReach, BuildError, MutableSignalState, Signal, SignalContext, SignalUpdate, SignalValue,
     optional_bool_param, optional_f64_param, required_id, required_string_param,
 };
 
@@ -220,6 +220,14 @@ impl Signal for PassiveOfiImpulseSignal {
         &self.book_update_subscriptions
     }
 
+    fn book_reach(&self) -> BookReach {
+        let book = self.book.borrow();
+        match book.levels {
+            Some(levels) => BookReach::levels(levels),
+            None => BookReach::bps(Some(book.band_bps)),
+        }
+    }
+
     fn trade_update_subscriptions(&self) -> &[InstrumentId] {
         &self.trade_update_subscriptions
     }
@@ -253,7 +261,9 @@ impl Signal for PassiveOfiImpulseSignal {
     }
 
     fn on_trade_update(&mut self, ctx: &SignalContext, event: &FeedTradeUpdate) -> SignalUpdate {
-        if !self.passive_only {
+        // An off-book trade took nothing from the visible book, so there is no
+        // decrease to deduct it from.
+        if !self.passive_only || !event.book_trade {
             return SignalUpdate::none();
         }
 

@@ -60,7 +60,7 @@ from monte.signals import (
     Now,
 )
 from monte.fitting import read_sample_table
-from tests.signal_sampling_fixture import assert_matches_fixture
+from tests.signal_sampling_fixture import assert_matches_fixture, trades_lead
 from tests.venue_sampling import book_level_fields, trade_fields
 
 
@@ -1515,7 +1515,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
         start_ts: str,
         end_ts: str,
         fixture_stem: str,
-        feed_settings: dict | None = None,
+        feed_policy: dict | None = None,
     ) -> str:
         fields = [
             BookField(instrument, "bid", "price", 0),
@@ -1540,7 +1540,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts=start_ts,
             end_ts=end_ts,
-            feed_settings=feed_settings,
+            # The notional walk has no depth limit.
+            feed_settings={instrument: {"max_book_depth_bps": 0, **(feed_policy or {})}},
         )
         self.assert_matches_fixture(produced, fixture_stem)
         return produced
@@ -1568,7 +1569,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             "2026-06-23T14:36:18 GMT",
             "lighter_mon_bbo_2026-06-23_143616_143618",
             # Recorded before `ticker`, when trades led the book.
-            feed_settings={"LIGHTER.MONUSDCP": {"trades_lead_the_book": True}},
+            feed_policy={"trades_lead_the_book": True},
         )
         # The receive time of the L2Update whose exchange time is
         # 1782225376789117000, 74ms earlier. Live and replay both stamp
@@ -1604,6 +1605,8 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-03T09:49:48 GMT",
             end_ts="2026-06-03T09:49:54 GMT",
+            # The notional walk has no depth limit.
+            feed_settings={instrument: {"max_book_depth_bps": 0}},
         )
         self.assert_matches_fixture(output, fixture_stem)
 
@@ -1766,6 +1769,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
                     ],
                     start_ts=start_ts,
                     end_ts=end_ts,
+                    feed_settings=trades_lead(instrument),
                 )
                 self.assert_matches_fixture(output, fixture_stem)
 
@@ -1796,6 +1800,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         self.assert_matches_fixture(output, fixture_stem)
 
@@ -1878,6 +1883,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-07-11T01:55:00 GMT",
             end_ts="2026-07-11T01:56:33 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)
@@ -1924,6 +1930,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)
@@ -2003,6 +2010,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)
@@ -2054,6 +2062,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         self.assert_matches_fixture(output, fixture_stem)
 
@@ -2117,6 +2126,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             samplers=samplers,
             start_ts="2026-06-29T06:00:00 GMT",
             end_ts="2026-06-29T06:01:00 GMT",
+            feed_settings=trades_lead("BINANCE.ETHUSDTP", "BINANCE.ETHUSDT"),
         )
         self.assert_matches_fixture(output, fixture_stem)
 
@@ -2184,6 +2194,7 @@ output_path.write_text("timestamp,value\\n1,2\\n")
             ],
             start_ts="2026-06-23T09:00:00 GMT",
             end_ts="2026-06-23T09:05:00 GMT",
+            feed_settings=trades_lead(instrument),
         )
         lines = output.splitlines()
         self.assertGreaterEqual(len(lines) - 1, 200)

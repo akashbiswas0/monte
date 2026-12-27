@@ -195,7 +195,8 @@ To keep the Engine fast, deep level feeds drop levels outside
 **`max_book_depth_bps`** from the midpoint — **`200 bps` (±2%) by default**
 (set `max_book_depth_bps: 0` in
 [Feed settings](strategies/config.md#feed-settings) to keep every level, or
-raise it if a depth Signal like `PriceForNotional` walks further):
+raise it if a depth Signal like `PriceForNotional` walks further; a config whose
+Signal reads deeper than its feed keeps fails to load):
 
 | Depth handling | Venues | Why |
 | --- | --- | --- |
@@ -235,7 +236,7 @@ stateDiagram-v2
 | Case | Applies to | Becomes invalid when | Becomes valid when | Open orders |
 | --- | --- | --- | --- | --- |
 | **Not yet seeded** | Live and replay | At startup (connecting mid-stream to diffs misses already-resting orders) | A snapshot arrives — or 30 level updates on venues that only snapshot on subscribe (ATLAS, Bybit, Coinbase, Lighter, OKX) | None yet |
-| **Stale** | Live only | Data arrives >30 s old, or nothing arrives for 30 s (90 s on-chain, where quiet markets emit 1-minute snapshots) | Data arrives <2 s old (prevents trading while draining a backlog) | Canceled |
+| **Stale** | Late data: live only. Silence: live and simulation | Data arrives >30 s old, or nothing arrives for 30 s (90 s on-chain, where quiet markets emit 1-minute snapshots) | Data arrives <2 s old (prevents trading while draining a backlog) | Canceled |
 | **Crossed** | Live and replay | `best_bid > best_ask` (impossible on a real venue; means local state missed a removal) | An update uncrosses it | Canceled |
 | **Gapped** | Live only | NATS envelope `publisher_sequence` skips (messages were dropped in transit) | 10 s later | Canceled |
 
@@ -286,9 +287,9 @@ trade callback:
 
 | Applies | Venues | Why |
 | --- | --- | --- |
-| **On** | Binance, Bitget, Bybit, CDC, HelloTrade, Kraken, OKX, QFEX | Measured over recorded data: trades reliably lead the matching book reduction. |
+| **On** | Bybit, CDC, HelloTrade, Kraken, OKX, QFEX | Measured over recorded data: trades reliably lead the matching book reduction. |
 | **Sequence-gated** | ATLAS | `trades_lead_the_book_by_sequence`: applies a trade only when its `core:<seq>:<idx>` sequence exceeds the book's `updateId` and its venue timestamp exceeds the book's latest venue timestamp, cleaning leading trades without double-subtracting book-first or `bbo`-first fills. |
-| **Off** | Based, Coinbase, Extended, Gate, Gum, Hyperliquid, KuCoin, Lighter, Polymarket, Travix, Upbit | Book leads trades (e.g. Hyperliquid, Gate, Gum, Lighter, Polymarket), leading-trade timing is inconsistent, or not yet measured. |
+| **Off** | Based, Binance, Bitget, Coinbase, Extended, Gate, Gum, Hyperliquid, KuCoin, Lighter, Polymarket, Travix, Upbit | Book leads trades (e.g. Binance, Hyperliquid, Gate, Gum, Lighter, Polymarket), leading-trade timing is inconsistent, or not yet measured. |
 | **Off** | Pyth Pro | Resolves to `SourceExchange::Other`, and publishes no trades. |
 | **Off** | Databento | Non-MBO (`Other`) and MBO (`DatabentoMbo`) do not apply trades to the book. |
 | **Not needed** | `AFPERPS`, Crystal, KURU2, Kuru (retired) | Order-by-order updates already carry the book change with each fill. |

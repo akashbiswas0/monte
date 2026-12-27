@@ -7,6 +7,7 @@ use anyhow::{Context, Result, anyhow};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+use super::feed_silence::SilentFeedStats;
 use super::gas::InstrumentGas;
 use super::records::SimulationResponseRecord;
 use crate::markouts::MarkoutHorizonSummary;
@@ -27,6 +28,9 @@ pub(crate) struct SimulationSummary {
     pub(crate) pnl: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) max_drawdown: Option<f64>,
+    /// Whether the run turned drawdown limits off. Written only when true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) ignore_drawdown_limits: bool,
     pub(crate) closed_usd: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) funding_quote: Option<f64>,
@@ -38,6 +42,9 @@ pub(crate) struct SimulationSummary {
     pub(crate) gas_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) pnl_after_gas: Option<f64>,
+    /// The strategy's feeds that went silent long enough to hold it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) silent_feeds: BTreeMap<InstrumentId, SilentFeedStats>,
     pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
 }
 
@@ -239,11 +246,13 @@ fn finish_summary(
         num_actions,
         pnl,
         max_drawdown: None,
+        ignore_drawdown_limits: false,
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
         yield_quote: None,
         gas_quote: None,
         pnl_after_gas: None,
+        silent_feeds: BTreeMap::new(),
         instr_stats,
     })
 }

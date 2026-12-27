@@ -370,11 +370,16 @@ The check reads `/var/lib/monte-funding-sync/status.json` and exits nonzero
 if a run failed, a report is missing or two hours behind, today's coverage
 is incomplete, or a gap has remained unresolved for 24 hours. Registry,
 collection, snapshot upload and current coverage failures also fail the
-systemd job. Historical
-gaps appear in the journal at error priority after 24 hours and remain in
-the check until reconciliation clears them or the market is deregistered.
-Some venues have permanent history gaps. Inspect the reported days before
-retrying a backfill.
+systemd job. A gap appears in the journal at error priority once it has been
+open for 24 hours. It stops failing the check when the day is a week old,
+because some venues have permanent history gaps. A gap first found when its
+day is six or more days old therefore never fails the check.
+
+Each sync run logs how many days at least a week old are still withheld.
+That line is below error priority, so the `journalctl` command above hides
+it. The status file lists every withheld day until reconciliation clears it
+or the market is deregistered. Inspect the file after a collector outage of
+several days or a new registration, and before retrying a backfill.
 
 ### Coverage
 
@@ -383,10 +388,11 @@ days after the exchange stops serving them. When a rolling history starts
 partway through a UTC day, the initial day may be withheld.
 
 [QFEX history](https://docs.qfex.com/api-reference/rest/2026-10-29/market-data/funding-historic)
-can carry a previous rate forward through missing hours. The collector
-withholds a day if a nonzero hourly rate repeats from the preceding hour.
-This can reject legitimate repeated rates. A run of zero rates has no
-cash flow. The archive cannot distinguish all missing observations.
+can carry a previous rate forward through missing hours. It also rounds
+rates, so real ones often repeat. When a nonzero rate repeats, the collector
+requests that hour alone. QFEX then returns nothing if it has no rate for the
+hour, and the collector withholds the day. A run of zero rates has no cash
+flow, so missing hours within one are not detected.
 
 The collector withholds days with missing or overdue settlements. For Kalshi
 it uses the market asset class. Crypto settles every eight hours and other

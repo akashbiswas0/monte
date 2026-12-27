@@ -239,12 +239,26 @@ pub enum PublicTradeUpdate {
 
 impl PublicTradeUpdate {
     /// Off-book prints still reach trade signals, but cannot consume visible
-    /// liquidity or fill simulated orders. Older archives may lack flags.
+    /// liquidity. The only simulated orders they can fill are those priced
+    /// better than an RPI trade ([`Self::is_rpi_trade`]). Older archives may
+    /// lack flags.
     pub fn is_book_trade(&self) -> bool {
         match self {
             Self::KalshiBlock(_) => false,
             Self::Bybit(t) => t.block_trade != Some(true) && t.rpi != Some(true),
+            Self::Okx(t) => t.rpi != Some(true),
             _ => true,
+        }
+    }
+
+    /// An off-book trade that filled a Retail Price Improvement (RPI) order.
+    /// Its taker could also have matched ordinary resting orders, unlike the
+    /// parties to a negotiated block trade.
+    pub fn is_rpi_trade(&self) -> bool {
+        match self {
+            Self::Bybit(t) => t.rpi == Some(true) && t.block_trade != Some(true),
+            Self::Okx(t) => t.rpi == Some(true),
+            _ => false,
         }
     }
 
@@ -312,6 +326,8 @@ pub struct OkxTradeUpdate {
     pub trade_update: TradeUpdate,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpi: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1319,16 +1335,16 @@ mod tests {
         assert!(!hyperliquid.trades_lead_the_book());
     }
 
-    /// Coinbase and Binance are both capped but split on leading trades, so
+    /// Coinbase and Bybit are both capped but split on leading trades, so
     /// neither question follows from the other.
     #[test]
-    fn coinbase_and_binance_are_capped_but_split_on_leading_trades() {
+    fn coinbase_and_bybit_are_capped_but_split_on_leading_trades() {
         let coinbase = exchange("COINBASE.ETHUSD");
-        let binance = exchange("BINANCE.MONUSDTP");
+        let bybit = exchange("BYBIT.MONUSDTP");
         assert!(coinbase.caps_book_depth());
-        assert!(binance.caps_book_depth());
+        assert!(bybit.caps_book_depth());
         assert!(!coinbase.trades_lead_the_book());
-        assert!(binance.trades_lead_the_book());
+        assert!(bybit.trades_lead_the_book());
     }
 
     /// A venue this build has no variant for answers no to everything: it
@@ -1391,7 +1407,7 @@ mod tests {
     }
 
     #[test]
-    fn bitget_is_capped_waits_for_snapshot_and_cleans_book_on_trades() {
+    fn bitget_is_capped_waits_for_snapshot_and_does_not_clean_book_on_trades() {
         for instrument in ["BITGET.BTCUSDT", "BITGET.BTCUSDTP"] {
             let bitget = exchange(instrument);
             assert_eq!(bitget, SourceExchange::Bitget);
@@ -1399,7 +1415,7 @@ mod tests {
             assert!(!bitget.is_order_by_order());
             assert!(bitget.caps_book_depth());
             assert!(bitget.feed_waits_for_a_snapshot());
-            assert!(bitget.trades_lead_the_book());
+            assert!(!bitget.trades_lead_the_book());
         }
     }
 
