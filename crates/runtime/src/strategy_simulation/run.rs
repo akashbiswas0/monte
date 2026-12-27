@@ -1776,15 +1776,19 @@ mod tests {
             json!({"id": "TimeLag:mid", "type": "TimeLag", "input": mid, "lag_seconds": 0.05}),
         );
         lagged["actors"][0]["valuation"] = json!("TimeLag:mid");
+        lagged["pnl_mark_signal"] = json!("TimeLag:mid");
         // An order reply reaches the lagged case between this deadline and the
         // next packet, while the mid it reads is changing.
         let mut peer = lagged.clone();
         peer["trading_hours"] = json!({"time_zone": "UTC", "start": "02:00", "end": "02:30:21"});
 
-        let actions = |run: &str, cases: &[(&str, &serde_json::Value)]| {
-            let dir = dir.join(run);
+        let results = |cases: &[(&str, &serde_json::Value)], end_ns: Option<u64>| {
             std::fs::create_dir_all(&dir).unwrap();
             let mut spec = read("simulation.json");
+            if let Some(end_ns) = end_ns {
+                spec["end_ns"] = json!(end_ns);
+            }
+            spec["include_markouts"] = json!(true);
             let fields = spec.as_object_mut().unwrap();
             fields.remove("strategy_path");
             fields.remove("output");
@@ -1799,20 +1803,28 @@ mod tests {
                 .map(|(name, strategy)| {
                     let path = dir.join(format!("{name}.json"));
                     std::fs::write(&path, strategy.to_string()).unwrap();
-                    let actions = dir.join(format!("{name}.csv"));
-                    json!({"name": name, "strategy_path": path, "output": {"actions_csv": actions}})
+                    json!({"name": name, "strategy_path": path, "output": {
+                        "actions_csv": dir.join(format!("{name}.csv")),
+                        "summary_json": dir.join(format!("{name}.summary.json")),
+                    }})
                 })
                 .collect();
             let path = dir.join("simulation.json");
             std::fs::write(&path, spec.to_string()).unwrap();
             let spec = SimulationSpec::from_path(&path).unwrap();
             run_simulation(spec, false, &SignalRegistry::with_builtins()).unwrap();
-            std::fs::read_to_string(dir.join("lagged.csv")).unwrap()
+            let output = ["lagged.csv", "lagged.summary.json"]
+                .map(|name| std::fs::read_to_string(dir.join(name)).unwrap());
+            std::fs::remove_dir_all(&dir).unwrap();
+            output
         };
-        let batch = actions("batch", &[("lagged", &lagged), ("peer", &peer)]);
-        let alone = actions("alone", &[("lagged", &lagged)]);
-        std::fs::remove_dir_all(&dir).unwrap();
-        assert!(batch == alone, "the batch traded differently");
+        // The second run ends right after the deadline, while the case waits.
+        for end_ns in [None, Some(1_792_981_821_000_000_001)] {
+            let [actions, summary] = results(&[("lagged", &lagged), ("peer", &peer)], end_ns);
+            let [actions_alone, summary_alone] = results(&[("lagged", &lagged)], end_ns);
+            assert!(actions == actions_alone, "the batch traded differently");
+            assert_eq!(summary, summary_alone);
+        }
     }
 
     #[test]
