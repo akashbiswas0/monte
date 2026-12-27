@@ -1463,7 +1463,7 @@ fn a_lost_placement_leaves_time_to_confirm_the_position() {
         ]
     ));
     for _ in 0..2 {
-        api.try_expect("atlas.getPositions", Duration::from_secs(1));
+        api.expect("atlas.getPositions");
     }
     let health = venue.check_health();
     assert!(health.is_ok(), "{health:?}");
