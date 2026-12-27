@@ -551,6 +551,21 @@ fn liquidation_and_unknown_order_are_fatal() {
     assert!(err2.message().contains("did not place"), "{err2}");
 }
 
+#[test]
+fn an_orders_subscription_ended_by_the_connection_limit_is_fatal() {
+    let mut orders = OkxOrders::new(InstrumentId::from("OKX.BTCUSDTP"), btc_perp_units(), 15);
+    let notice = |event| json!({"event": event, "channel": "orders", "connCount": "30", "connId": "abcd1234"});
+    // OKX sends the plain count with every subscription.
+    let events = orders
+        .on_message(&notice("channel-conn-count"), 1_000)
+        .unwrap();
+    assert!(events.is_empty());
+    let err = orders
+        .on_message(&notice("channel-conn-count-error"), 1_000)
+        .unwrap_err();
+    assert!(err.message().contains("too many connections"), "{err}");
+}
+
 // ---------------------------------------------------------------------------
 // Fake OKX HTTP + WebSocket server for end-to-end live session tests
 // ---------------------------------------------------------------------------
