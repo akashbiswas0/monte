@@ -584,7 +584,8 @@ impl AtlasOrders {
         })]
     }
 
-    /// Every request written whose answer never came, in send order.
+    /// Every request written whose answer never came: the cancels of resting
+    /// orders, then the rest in send order.
     pub(crate) fn unanswered(&self) -> Vec<Unanswered> {
         let mut unanswered: Vec<_> = self
             .in_flight
@@ -608,8 +609,22 @@ impl AtlasOrders {
                 }
             })
             .collect();
+        // A lost placement can take longer to settle than the venue takes a
+        // cancel's nonce.
         unanswered.sort_by_key(|entry| match entry {
-            Unanswered::Cancel { rpc_id, .. } | Unanswered::Placement { rpc_id, .. } => *rpc_id,
+            Unanswered::Cancel {
+                rpc_id,
+                internal_order_id,
+                ..
+            }
+            | Unanswered::Placement {
+                rpc_id,
+                internal_order_id,
+                ..
+            } => {
+                let placement = &self.orders[internal_order_id].placement;
+                (!matches!(placement, Placement::Placed), *rpc_id)
+            }
         });
         unanswered
     }
