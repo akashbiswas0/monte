@@ -396,7 +396,9 @@ on the US Eastern clock, including when daylight saving starts or ends.
 Missing or unknown asset classes block publication for that market.
 
 For other venues the collector checks observed settlement intervals, allowing
-changes between one, two, four and eight hours. When the last interval
+changes between one, two, four and eight hours. The interval that joins two
+cadences can have any length below the longer one, as when Binance makes a
+stock's funding hourly around a dividend. When the last interval
 lengthens, the collector withholds the affected days until another settlement
 can confirm a cadence change. The scheduled job
 continues with the remaining days and retries gaps daily.

@@ -415,7 +415,13 @@ fn uncovered_days(
         // midnight. Withhold the affected days until the next interval can
         // distinguish a cadence change from an isolated gap.
         let missed_step = prev.filter(|&n| n < hours && (next.is_none() || next == prev));
-        if !matches!(hours, 1 | 2 | 4 | 8) || missed_step.is_some() {
+        // Binance makes a stock's funding hourly around a dividend. The
+        // interval between two cadences can have any length up to the longer.
+        let regular = |hours| matches!(hours, 1 | 2 | 4 | 8);
+        let joins_cadences = prev
+            .zip(next)
+            .is_some_and(|(a, b)| a != b && regular(a) && regular(b) && hours < a.max(b));
+        if !(regular(hours) || joins_cadences) || missed_step.is_some() {
             let step = missed_step.unwrap_or(1);
             let left = slot(rows[i].timestamp_ns);
             let right = slot(rows[i + 1].timestamp_ns);
@@ -857,6 +863,18 @@ mod tests {
         assert_eq!(check(&[21, 22, 24], 24).unwrap(), BTreeSet::from([DAY]));
         assert_eq!(check(&[21, 22, 24, 25], 25).unwrap(), BTreeSet::from([DAY]));
         assert!(check(&[21, 22, 24, 26], 26).unwrap().is_empty());
+        // Binance makes a stock's funding hourly around its dividend, at any
+        // hour. An hourly market can return to four hours the same way.
+        let dividend = [8, 16, 21, 22, 23, 24, 25, 32, 40, 48];
+        assert!(check(&dividend, 48).unwrap().is_empty());
+        assert!(check(&[4, 5, 8, 12, 16], 16).unwrap().is_empty());
+        // Only the next settlements show which cadence follows.
+        assert_eq!(check(&dividend[..3], 21).unwrap(), BTreeSet::from([DAY]));
+        assert_eq!(
+            check(&dividend[..9], 40).unwrap(),
+            BTreeSet::from([2 * DAY])
+        );
+        assert_eq!(check(&[0, 8, 13, 21], 21).unwrap(), BTreeSet::from([DAY]));
         assert_eq!(
             check(&[20, 24, 32, 36, 40], 40).unwrap(),
             BTreeSet::from([2 * DAY])
