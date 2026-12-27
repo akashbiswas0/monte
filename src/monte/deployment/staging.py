@@ -212,6 +212,8 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
     since moved would keep them announcing where ingestion no longer reads. A
     segment spool left from before compaction would keep every segment from
     reaching the compactor.
+
+    A first install has no env file yet, which passes.
     """
     env_file = shlex.quote(services_config.env_file)
     checks = []
@@ -230,7 +232,7 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
         )
         # systemd uses the last line that sets a key.
         checks.append(
-            f"if {become}grep -q '^{key}=' {env_file} && "
+            f"if {become}grep -qs '^{key}=' {env_file} && "
             f"[ \"$({become}grep '^{key}=' {env_file} | tail -n 1)\" != {expected} ]; "
             f"then echo {message} >&2; exit 1; fi"
         )
@@ -241,7 +243,7 @@ def env_file_roots_check(services_config: DeploymentConfig, become: str) -> str:
                 "segment_compaction sets on every recorder: remove it"
             )
             checks.append(
-                f"if {become}grep -q '^{key}=' {env_file}; then echo {message} >&2; exit 1; fi"
+                f"if {become}grep -qs '^{key}=' {env_file}; then echo {message} >&2; exit 1; fi"
             )
     # The install joins its commands as `(cmd) && (cmd)`. A check that opened
     # with its own parenthesis would start `((`, which bash reads as arithmetic.
@@ -278,6 +280,9 @@ def install_services_commands(
     cpu_check = cpu_isolation.host_check_command(services_config)
     return [
         *([cpu_check] if cpu_check else []),
+        # Before anything is installed: a running ingest timer would pick up a
+        # new spool from the ingest script even if the install then refused.
+        env_file_roots_check(services_config, become),
         f"{become}install -d -m 0755 /opt/monte/bin /etc/monte /etc/systemd/system",
         f"{become}install -m 0755 {bundle_dir}/bin/monte-spool-ingest.sh /opt/monte/bin/monte-spool-ingest.sh",
         f"{become}install -m 0755 {bundle_dir}/bin/monte-catalog-upload.sh /opt/monte/bin/monte-catalog-upload.sh",
@@ -298,7 +303,6 @@ def install_services_commands(
             f"{become}chown root:root {shlex.quote(services_config.env_file)} && "
             f"{become}chmod 0600 {shlex.quote(services_config.env_file)}"
         ),
-        env_file_roots_check(services_config, become),
         *(
             [
                 f"{become}install -d -m 0755 {instruments_dir}",
