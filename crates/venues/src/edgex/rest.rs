@@ -168,14 +168,16 @@ impl Rest {
             .header("X-edgeX-Timestamp", ts)
     }
     pub async fn execute<T: DeserializeOwned>(&self, request: Request) -> Result<Reply<T>, String> {
+        let create = request.url().path().ends_with("/createOrder");
         let response = self
             .http
             .execute(request)
             .await
             .map_err(|e| e.to_string())?;
         let status = response.status();
-        // A refused request is a 400 whose body names the reason in `code`.
-        if !status.is_success() && status != StatusCode::BAD_REQUEST {
+        // A refused create is a 400 whose body names the reason in `code`.
+        let refused = create && status == StatusCode::BAD_REQUEST;
+        if !status.is_success() && !refused {
             return Err(format!("EdgeX HTTP {status}"));
         }
         response

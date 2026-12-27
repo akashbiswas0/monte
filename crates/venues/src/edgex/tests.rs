@@ -61,6 +61,7 @@ enum Scenario {
     Stale,
     MissingPartials,
     CancelTimeout,
+    CancelRefused,
     Cancel,
     Refused(&'static str, &'static str),
 }
@@ -213,6 +214,9 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                         if scenario == Scenario::CancelTimeout {
                             status = "504 Gateway Timeout";
                         }
+                        if scenario == Scenario::CancelRefused {
+                            status = "400 Bad Request";
+                        }
                         json!({})
                     } else if first.contains("getOrderById")
                         && scenario == Scenario::MissingPartials
@@ -249,6 +253,8 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                     };
                     if status.starts_with("504") {
                         json!({"code":"TIMEOUT"})
+                    } else if scenario == Scenario::CancelRefused && status.starts_with("400") {
+                        json!({"code":"INVALID_PARAMETER"})
                     } else if let (true, Scenario::Refused(_, code)) = (data.is_null(), scenario) {
                         json!({"code":code,"data":null,"msg":"refused","errorParam":{}})
                     } else if data.is_null() {
@@ -490,6 +496,26 @@ fn missing_offsetting_partial_fills_stop_trading_even_when_position_matches() {
         venue.submit(order).unwrap();
     }
     assert!(wait_for_fault(&mut venue).contains("fills missing from history"));
+}
+
+#[test]
+fn a_refused_cancel_stops() {
+    let (rest, _) = fake(Scenario::CancelRefused);
+    let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
+    let order = submit("cancel", 45000.);
+    venue.submit(order.clone()).unwrap();
+    wait_for_timings(&mut venue, 1);
+    venue
+        .cancel(monte_execution::CancelOrderRequest {
+            internal_order_id: order.internal_order_id,
+            actor_id: order.actor_id,
+            instrument: order.instrument,
+            side: order.side,
+            timestamp: 0,
+            venue_order_id: Some("3".into()),
+        })
+        .unwrap();
+    assert!(wait_for_fault(&mut venue).contains("400"));
 }
 
 #[test]
