@@ -1440,6 +1440,41 @@ fn a_position_the_fills_do_not_explain_is_fatal() {
     assert!(error.contains("but the fills add up to 0"), "{error}");
 }
 
+/// A nonce makes the older ones stale, so a resting order's cancel waits for
+/// an older cancel whose placement has yet to be found.
+#[test]
+fn a_lost_cancel_is_not_resent_before_an_older_one() {
+    let sockets = MockSockets::start();
+    let api = MockApi::start();
+    let mut venue = spawn(live_config(&sockets, &api)).unwrap();
+    sockets.expect_handshake();
+    venue.submit(gtc("ask", Side::Sell, 70_600.0, 0.5)).unwrap();
+    let write = sockets.expect_write();
+    let ask = placed(&write);
+    sockets.answer(&write, ack(&ask.client_order_id, "0.5", "0", "0.5", 9));
+    wait_for_events(&mut venue, |events| !events.is_empty());
+
+    venue.submit(gtc("bid", Side::Buy, 70_000.0, 0.5)).unwrap();
+    let bid = placed(&sockets.expect_write());
+    for id in ["bid", "ask"] {
+        venue.cancel(cancel(id)).unwrap();
+        sockets.expect_write();
+    }
+    api.result(
+        "atlas.getOrderByClOrdId",
+        json!({"orderId": "perp:1:10", "seq": 10, "clOrdId": bid.client_order_id,
+               "marketId": MARKET_ID, "status": "open", "size": "0.5",
+               "filledSize": "0", "remainingSize": "0.5", "txId": "0xabc"}),
+    );
+    sockets.close_trading();
+    sockets.expect_subscribe();
+    sockets.restart_stream();
+    for order in [&bid, &ask] {
+        let resent = api.expect("/seq/tx");
+        assert_eq!(cancel_target(&resent.body), order.client_order_id);
+    }
+}
+
 /// A lost placement takes 75 s to give up on, and the venue takes a cancel's
 /// nonce for 60 s, so the cancels of resting orders are resent first.
 #[test]
