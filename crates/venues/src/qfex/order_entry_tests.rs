@@ -2691,8 +2691,10 @@ fn a_filled_report_states_what_traded_not_the_order_size() {
     assert!(!tracker.has_open_orders());
     assert_eq!(tracker.position_lots(), 2_000);
 
-    row.quantity = Some(2.5);
-    assert!(tracker.on_order_response(&row, 5).is_err());
+    for (quantity, left) in [(2.5, Some(0.)), (0.5, None)] {
+        (row.quantity, row.quantity_remaining) = (Some(quantity), left);
+        assert!(tracker.on_order_response(&row, 5).is_err());
+    }
 }
 
 #[test]

@@ -83,11 +83,13 @@ impl QfexOrderResponse {
         side: Side,
         quantity: u64,
     ) -> Result<(), ExecutionError> {
-        // QFEX states what traded in the `quantity` of a fill, not the order's size.
-        let fill = matches!(
-            self.status.as_str(),
-            "FILLED" | "PARTIAL_FILL" | "PARTIALLY_FILLED" | "IOC_PARTIALLY_FILLED"
-        );
+        // In a fill, `quantity` is what traded, not the order's size. Only with
+        // what is left can a part be told from the whole.
+        let part = self.quantity_remaining.is_some()
+            && matches!(
+                self.status.as_str(),
+                "FILLED" | "PARTIAL_FILL" | "PARTIALLY_FILLED" | "IOC_PARTIALLY_FILLED"
+            );
         if self
             .side
             .as_deref()
@@ -97,7 +99,7 @@ impl QfexOrderResponse {
                 .map(|q| rules.fill_quantity_to_lots(q))
                 .transpose()
                 .map_err(ExecutionError::new)?
-                .is_some_and(|q| q > quantity || (q < quantity && !fill))
+                .is_some_and(|q| q > quantity || (q < quantity && !part))
         {
             return Err(ExecutionError::new("QFEX report conflicts with order"));
         }
