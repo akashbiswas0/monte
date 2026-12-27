@@ -80,6 +80,12 @@ impl OkxOrders {
             }
             return Ok(events);
         }
+        Self::check_event(message)?;
+        Ok(events)
+    }
+
+    /// Fails if OKX refused a request or ended our subscription.
+    pub(crate) fn check_event(message: &Value) -> Result<(), ExecutionError> {
         match message["event"].as_str() {
             Some("error") => {
                 let code = message["code"].as_str().unwrap_or("");
@@ -92,7 +98,7 @@ impl OkxOrders {
                 message["channel"].as_str().unwrap_or("orders"),
                 message["connCount"]
             ))),
-            _ => Ok(events),
+            _ => Ok(()),
         }
     }
 
