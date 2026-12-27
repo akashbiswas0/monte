@@ -89,12 +89,12 @@ impl Session {
         self.account_heard = Instant::now();
         self.trading_heard = Instant::now();
         let unanswered_deadline = Instant::now() + self.limits.settle;
-        let mut recovery = Recovery::new(VENUE, unanswered_deadline + NONCE_ADMISSION, false)
-            .map_err(fatal)?;
+        let mut recovery = Recovery::new(VENUE, unanswered_deadline, false).map_err(fatal)?;
         recovery.watch(&mut self.output, self.orders.exposure().map_err(fatal)?);
         self.settle_unanswered(unanswered_deadline).await?;
         // Looking up a lost placement can use up the first deadline.
         let settle_deadline = Instant::now() + self.limits.settle;
+        recovery.settle_by(settle_deadline);
         self.await_fills(settle_deadline).await?;
         self.confirm_position(settle_deadline, &mut recovery)
             .await?;
