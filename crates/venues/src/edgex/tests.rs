@@ -235,7 +235,9 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                     } else if first.contains("getOrderById") && scenario == Scenario::Stale {
                         state.filled = true;
                         json!([{"id":"3","contractId":"30000001","status":"PARTIALLY_FILLED","cumFillSize":"0.001","updatedTime":"1700000000001"}])
-                    } else if first.contains("getOrderById") && scenario == Scenario::Cancel {
+                    } else if first.contains("getOrderById")
+                        && matches!(scenario, Scenario::Cancel | Scenario::CancelRefused)
+                    {
                         json!([{"id":"3","contractId":"30000001","status":if state.canceled{"CANCELED"}else{"OPEN"},"cumFillSize":"0","updatedTime":"1700000000001"}])
                     } else if first.contains("getOrderById") {
                         state.filled = true;
