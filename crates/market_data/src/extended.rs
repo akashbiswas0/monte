@@ -285,7 +285,7 @@ impl App {
         // No ping is answered before all streams are open, and Extended closes
         // a stream after 16 s without an answer.
         const MAX_CONNECTING: usize = 16;
-        let mut opening = stream::iter(opening).buffered(MAX_CONNECTING);
+        let mut opening = stream::iter(opening).buffer_unordered(MAX_CONNECTING);
         let mut conns = Vec::with_capacity(self.markets.len() * 3);
         while let Some(opened) = opening.next().await {
             let (connect_time_ms, conn) = opened?;
