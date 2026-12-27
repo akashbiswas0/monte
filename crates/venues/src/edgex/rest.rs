@@ -2,7 +2,7 @@
 use super::{REST, signing::Fields};
 use crate::{signing::hmac, wallet_balances::WalletBalance, worker::now_timestamp_ns};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{Client, Request};
+use reqwest::{Client, Request, StatusCode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::Sha256;
 use std::time::Duration;
@@ -173,13 +173,15 @@ impl Rest {
             .execute(request)
             .await
             .map_err(|e| e.to_string())?;
-        if !response.status().is_success() {
-            return Err(format!("EdgeX HTTP {}", response.status()));
+        let status = response.status();
+        // A refused request is a 400 whose body names the reason in `code`.
+        if !status.is_success() && status != StatusCode::BAD_REQUEST {
+            return Err(format!("EdgeX HTTP {status}"));
         }
         response
             .json()
             .await
-            .map_err(|e| format!("invalid EdgeX response: {e}"))
+            .map_err(|e| format!("invalid EdgeX response, HTTP {status}: {e}"))
     }
     pub async fn get<T: DeserializeOwned>(
         &self,

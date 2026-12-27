@@ -62,6 +62,7 @@ enum Scenario {
     MissingPartials,
     CancelTimeout,
     Cancel,
+    Refused(&'static str, &'static str),
 }
 fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -196,6 +197,9 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                             if scenario == Scenario::Gateway {
                                 status = "504 Gateway Timeout";
                                 json!(null)
+                            } else if let Scenario::Refused(http, _) = scenario {
+                                status = http;
+                                json!(null)
                             } else {
                                 json!({"orderId":"3"})
                             }
@@ -245,6 +249,8 @@ fn fake(scenario: Scenario) -> (rest::Rest, Arc<AtomicUsize>) {
                     };
                     if status.starts_with("504") {
                         json!({"code":"TIMEOUT"})
+                    } else if let (true, Scenario::Refused(_, code)) = (data.is_null(), scenario) {
+                        json!({"code":code,"data":null,"msg":"refused","errorParam":{}})
                     } else if data.is_null() {
                         json!({"code":"POST_ONLY_WOULD_CROSS"})
                     } else {
@@ -367,6 +373,50 @@ fn submit(id: &str, price: f64) -> SubmitOrderRequest {
         reference_price: None,
     }
 }
+#[test]
+fn refused_creates_keep_trading_and_unknown_codes_stop() {
+    for (http, code, reason) in [
+        ("400 Bad Request", "INSUFFICIENT_BALANCE", "venue_error"),
+        (
+            "400 Bad Request",
+            "ORDER_LEAD_TO_POSITION_EXCEED_MAX_SIZE",
+            "venue_error",
+        ),
+        (
+            "400 Bad Request",
+            "ORDER_LIMIT_PRICE_EXCEED_MAX_BUY_PRICE",
+            "invalid_price",
+        ),
+        ("200 OK", "CREATE_ORDER_RATE_LIMIT_EXCEED", "rate_limited"),
+    ] {
+        let (rest, _) = fake(Scenario::Refused(http, code));
+        let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
+        venue.submit(submit("refused", 45000.)).unwrap();
+        let mut events = vec![];
+        for _ in 0..100 {
+            events.extend(venue.poll());
+            if !events.is_empty() {
+                break;
+            }
+            venue.check_health().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            matches!(&events[..], [OrderEvent::Rejected { reason: r, .. }] if r.code() == reason),
+            "{code}: {events:?}"
+        );
+        venue.verify_shutdown().unwrap();
+    }
+    let (rest, _) = fake(Scenario::Refused(
+        "400 Bad Request",
+        "ORDER_IDEMPOTENT_DATA_CONFLICT",
+    ));
+    let (mut venue, _) = live::start(rest, "11".repeat(32), 0.1).unwrap();
+    venue.submit(submit("conflict", 45000.)).unwrap();
+    let err = wait_for_fault(&mut venue);
+    assert!(err.contains("ORDER_IDEMPOTENT_DATA_CONFLICT"), "{err}");
+}
+
 #[test]
 fn ambiguous_write_stops_and_sweeps_without_resubmitting() {
     let (rest, n) = fake(Scenario::Lost);

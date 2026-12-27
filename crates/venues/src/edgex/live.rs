@@ -322,6 +322,8 @@ fn reject(text: String) -> RejectReason {
         RateLimited(text)
     } else if upper.contains("NOTIONAL") || upper.contains("MIN_ORDER_VALUE") {
         BelowMinimumValue(text)
+    } else if upper.contains("LEAD_TO") || upper.contains("OPEN_INTEREST") {
+        VenueError(text)
     } else if upper.contains("PRICE") || upper.contains("TICK") {
         InvalidPrice(text)
     } else if upper.contains("SIZE") || upper.contains("QUANTITY") {
@@ -556,6 +558,24 @@ impl Session {
                         | "INSUFFICIENT_MARGIN"
                         | "RATE_LIMITED"
                         | "MIN_ORDER_VALUE"
+                        | "INVALID_PARAMETER"
+                        | "INSUFFICIENT_BALANCE"
+                        | "RATE_LIMIT_EXCEEDED"
+                        | "CREATE_ORDER_RATE_LIMIT_EXCEED"
+                        | "ORDER_AVAILABLE_AMOUNT_NOT_ENOUGH"
+                        | "ORDER_MARGIN_AVAILABLE_AMOUNT_NOT_ENOUGH"
+                        | "ORDER_POSSIBLE_LEAD_TO_ACCOUNT_LIQUIDATED"
+                        | "ORDER_LEAD_TO_POSITION_EXCEED_MAX_SIZE"
+                        | "ORDER_LEAD_TO_POSITION_EXCEED_MAX_SIZE_FOR_LEVERAGE"
+                        | "ORDER_OPEN_INTEREST_LIMIT_EXCEED"
+                        | "ORDER_MAX_ACTIVE_ORDER_COUNT_LIMIT_EXCEED"
+                        | "ORDER_LIMIT_PRICE_EXCEED_MAX_BUY_PRICE"
+                        | "ORDER_LIMIT_PRICE_BELOW_MIN_BUY_PRICE"
+                        | "ORDER_LIMIT_PRICE_EXCEED_MAX_SELL_PRICE"
+                        | "ORDER_LIMIT_PRICE_BELOW_MIN_SELL_PRICE"
+                        | "ORDER_CONTRACT_NOT_ENABLE_TRADE"
+                        | "ORDER_CONTRACT_NOT_ENABLE_OPEN_POSITION"
+                        | "MARKET_CLOSED_PRICE_OUT_OF_RANGE"
                 )
             {
                 return Err(format!("ambiguous EdgeX create response {}", reply.code));
