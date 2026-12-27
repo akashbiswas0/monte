@@ -1507,7 +1507,8 @@ fn minute_image_restores_both_depths_after_a_late_join() {
     });
 }
 
-/// A flagged RPI trade is off-book on the live stream too, as in replay.
+/// A flagged RPI trade is off-book on the live stream too, as in replay, and
+/// counts as one order with the ordinary fill it came with.
 #[test]
 fn live_and_replay_match_for_rpi_trades() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -1560,7 +1561,16 @@ fn live_and_replay_match_for_rpi_trades() {
                 other => panic!("expected a trade, got {other:?}"),
             });
         assert_eq!(rpi.collect::<Vec<_>>(), [true, false]);
-        let signals = crate::test_env::parity_signals(instrument.as_str());
+        let mut signals = crate::test_env::parity_signals(instrument.as_str());
+        signals.push(
+            serde_json::from_value(json!({
+                "id": "AggressorTradeImpulse:count",
+                "type": "AggressorTradeImpulse",
+                "instrument": instrument.as_str(),
+                "attr": "count"
+            }))
+            .unwrap(),
+        );
         crate::test_env::assert_live_replay_equivalence(instrument, live, packets, &signals);
     });
 }
