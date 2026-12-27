@@ -1,6 +1,6 @@
 use crate::transitions::{
-    apply_accepted, apply_cancel_accepted, apply_cancel_rejected, apply_expired, apply_fill,
-    apply_left_book, apply_rejected, validate_positive_finite,
+    add_better_price_shares, apply_accepted, apply_cancel_accepted, apply_cancel_rejected,
+    apply_expired, apply_fill, apply_left_book, apply_rejected, validate_positive_finite,
 };
 use crate::{
     CancelOrderIdentifier, CancelOrderRequest, LiveOrder, OrderEvent, OrderManagerError,
@@ -569,6 +569,10 @@ impl OrderManager {
                     left_book,
                     ..
                 } => {
+                    let simulated = self.modify_total_fixed_at_intent;
+                    if !simulated && !order.fill_ids.contains(fill_id) {
+                        add_better_price_shares(order, *price, *quantity);
+                    }
                     let filled = apply_fill(
                         order, *timestamp, fill_id, *liquidity, *side, *price, *quantity,
                         *fee_quote,

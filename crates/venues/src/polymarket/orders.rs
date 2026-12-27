@@ -91,6 +91,9 @@ enum DeferredClose {
 #[derive(Clone, Debug)]
 struct TrackedOrder {
     core: crate::recovery::Order,
+    /// USDC an IOC buy has left. It ends when that is spent, not at a number
+    /// of shares: a price below its limit brings more than were ordered.
+    usdc_left: Option<f64>,
     close_on_last_trade_id: bool,
     expected_trade_ids: HashSet<String>,
     /// Capture the outcome when the venue confirms closure. Later cancel
@@ -376,7 +379,13 @@ impl PolymarketOrderTracker {
             .into_iter()
             .filter(|id| !id.trim().is_empty())
             .collect();
-        let quantity = crate::recovery::driver::size(request.quantity, SHARE_ATOM)?;
+        let mut quantity = crate::recovery::driver::size(request.quantity, SHARE_ATOM)?;
+        let usdc_left =
+            (is_ioc && request.side == Side::Buy).then_some(request.quantity * request.price);
+        if usdc_left.is_some() {
+            // The most shares it can bring, at the lowest price of 0.0001.
+            quantity = quantity.saturating_mul(10_000);
+        }
         let mut core = crate::recovery::Order::submitted_lots(
             request.internal_order_id.clone(),
             request.side,
@@ -386,6 +395,7 @@ impl PolymarketOrderTracker {
         core.state = crate::recovery::OrderState::Accepted(VenueOrderId::from(venue_id.clone()));
         let tracked = TrackedOrder {
             core,
+            usdc_left,
             close_on_last_trade_id: is_ioc && !expected_trade_ids.is_empty(),
             expected_trade_ids,
             deferred_close: None,
@@ -935,7 +945,13 @@ impl PolymarketOrderTracker {
             Side::Sell => -quantity,
         };
         self.session_net_fill_qty += signed;
-        let full_fill = order.core.fills.executed() == order.core.quantity;
+        let full_fill = match &mut order.usdc_left {
+            Some(left) => {
+                *left -= price * quantity;
+                *left < 0.01 && order.expected_trade_ids.is_empty()
+            }
+            None => order.core.fills.executed() == order.core.quantity,
+        };
         // No IDs in the submit response means the fill count is unknown.
         let caught_up = !order.awaiting_fills();
         let close = if full_fill || caught_up {
@@ -1258,6 +1274,54 @@ mod tests {
             .unwrap();
         assert!(matches!(f2[0].event, OrderEvent::Filled { left_book: true, .. }));
         assert!(!tracker.has_open_orders());
+    }
+
+    #[test]
+    fn an_ioc_buy_below_its_limit_brings_more_shares_than_ordered() {
+        use monte_actors::OrderIntent;
+        use monte_execution::{OrderManager, OrderRequest, OrderStatus};
+
+        for (status, trade_ids) in [("matched", vec!["t1", "t2"]), ("delayed", vec![])] {
+            let mut tracker = PolymarketOrderTracker::new(TOK.to_owned(), COND.to_owned());
+            let mut manager = OrderManager::new("s");
+            let OrderRequest::Submit(request) = manager
+                .apply_intents(
+                    [OrderIntent::SubmitIoc {
+                        actor_id: "aggressor".into(),
+                        instrument: InstrumentId::from("POLYMARKET.TEST"),
+                        side: Side::Buy,
+                        limit_price: 0.80,
+                        quantity: 10.0,
+                    }],
+                    10,
+                )
+                .unwrap()
+                .remove(0)
+            else {
+                panic!("expected submit")
+            };
+            let response = serde_json::from_value(serde_json::json!({
+                "success": true, "orderID": "pm", "status": status, "tradeIDs": trade_ids
+            }))
+            .unwrap();
+            for ev in tracker.on_post_order_response(&request, response).unwrap() {
+                manager.apply_order_event(ev.event).unwrap();
+            }
+            for (id, size, order_status) in [
+                ("t1", "10.4", OrderStatus::Resting),
+                ("t2", "5.6", OrderStatus::Filled),
+            ] {
+                for ev in tracker.on_ws_trade(&ws_fill(id, "pm", size, "MATCHED")).unwrap() {
+                    manager.apply_order_event(ev.event).unwrap();
+                }
+                let order = manager.live_order(&request.internal_order_id).unwrap();
+                assert_eq!(order.status, order_status, "{status} {id}");
+            }
+            let order = manager.live_order(&request.internal_order_id).unwrap();
+            assert_eq!(order.filled_quantity, 16.0);
+            assert_eq!(tracker.session_net_fill_qty(), 16.0);
+            assert!(!tracker.has_open_orders());
+        }
     }
 
     #[test]
