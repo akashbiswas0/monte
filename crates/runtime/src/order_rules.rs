@@ -45,7 +45,8 @@ pub fn aftermath_order_rules(
 }
 
 /// Crystal: worth at least `min_size` in quote, matching what simulation reads
-/// from the recorded market definition.
+/// from the recorded market definition. Only resting orders must meet it; the
+/// strategy exempts an Aggressor's (`min_notional_covers_ioc`).
 pub fn crystal_order_rules(
     params: &monte_venues::crystal::CrystalMarketParams,
 ) -> OrderSizeRules {

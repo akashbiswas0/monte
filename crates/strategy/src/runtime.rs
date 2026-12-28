@@ -10,12 +10,19 @@ use monte_config::{
     ActorConfig, ActorFields, GlobalPositionProjectorConfig, IterationConfig, PnlMonitorParams,
     PriceChangeMode, PriceSignalConfig, QuoterConfig, StrategyConfig,
 };
+use monte_core::venue_capabilities::venue_capabilities_for_instrument;
 use monte_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
 use monte_execution::{CancelOrderIdentifier, OrderManager};
 use monte_signals::{SignalNotification, SignalSnapshot, SignalUpdate};
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The least an IOC order is worth sending for, in quote, on a venue whose
+/// minimum order value covers only resting orders. Not a venue limit: it keeps
+/// the float residue of a closed position from being traded, and lets it count
+/// as flat, where the venue has no size grid.
+const MIN_IOC_NOTIONAL: f64 = 1e-6;
 
 pub struct ActorSlot {
     pub actor: Box<dyn Actor>,
@@ -1382,7 +1389,13 @@ fn build_actor_slot(
     let global_projector_ref = optional_actor_global_projector_ref(&fields, global_projectors)?;
     let params = actor_params(&fields, config.as_quoter().is_some())?;
     let tick_size = options.tick_size_for(&instrument)?;
-    let order_rules = options.order_rules_for(&instrument);
+    let mut order_rules = options.order_rules_for(&instrument);
+    // An Aggressor sends only IOC orders.
+    if matches!(config, ActorConfig::Aggressor(_))
+        && !venue_capabilities_for_instrument(&instrument).min_notional_covers_ioc
+    {
+        order_rules.min_notional = order_rules.min_notional.min(MIN_IOC_NOTIONAL);
+    }
     // A configured size is sent as it is, so it must be one the venue takes.
     if !order_rules.meets_min_quantity(params.quantity) {
         return Err(StrategyBuildError::InvalidField {

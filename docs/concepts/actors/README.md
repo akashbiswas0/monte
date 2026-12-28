@@ -215,7 +215,8 @@ not hold):
   between steps round down.
 - **Below minimums → no order sent:** in every mode, if an order falls below one
   grid unit, minimum quantity, or minimum value, the Actor skips it rather than
-  sending a guaranteed reject.
+  sending a guaranteed reject. Crystal's minimum value covers only resting
+  orders, so an Aggressor there can still trade less.
 - **Price-drop warnings:** because minimum value depends on price, a previously
   valid `quantity` can drop below the venue's minimum value if the asset price
   falls. The live loop logs a warning (valuing the order 1% below the lower of

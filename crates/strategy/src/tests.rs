@@ -4075,6 +4075,102 @@ fn the_venues_own_minimum_quantity_is_accepted() {
     StrategyRuntime::from_config(&starting_position_config(&[quoter]), &options).unwrap();
 }
 
+/// A strategy in `ReducePosition` holding `position` on `instrument`, whose
+/// venue has a minimum order value of 5, built from `actors`.
+fn reducing_under_a_minimum_of_5(
+    instrument: &str,
+    actors: &[String],
+    position: f64,
+) -> StrategyRuntime {
+    let options = RuntimeBuildOptions::new(0.01)
+        .with_order_rules(
+            instrument,
+            OrderSizeRules {
+                size_units: None,
+                min_notional: 5.0,
+                min_quantity: 0.0,
+            },
+        )
+        .with_starting_position(instrument, position);
+    let mut runtime =
+        StrategyRuntime::from_config(&starting_position_config(actors), &options).unwrap();
+    runtime.state.mode = StrategyMode::ReducePosition;
+    runtime
+}
+
+fn aggressor_config_json(id: &str, instrument: &str) -> String {
+    format!(
+        r#"{{
+          "id": "{id}",
+          "type": "Aggressor",
+          "valuation": "Midpoint:fair",
+          "instrument": "{instrument}",
+          "quantity": 1000,
+          "iterations_max": 100,
+          "baseline_edge_bps": 2,
+          "prop_skew_entry": 0.5,
+          "prop_skew_exit": 0.25
+        }}"#
+    )
+}
+
+/// Crystal's minimum order value covers only resting orders, so an Aggressor
+/// sells a leftover worth less. Elsewhere the minimum covers IOC orders too.
+#[test]
+fn an_aggressor_trades_under_a_minimum_that_covers_only_resting_orders() {
+    for (instrument, expected) in [("CRYSTAL.MONUSDC", vec![0.04]), ("KURU1.MONUSDC", vec![])] {
+        let runtime = reducing_under_a_minimum_of_5(
+            instrument,
+            &[aggressor_config_json("Aggressor:a", instrument)],
+            0.04,
+        );
+        let books = BTreeMap::from([(
+            InstrumentId::from(instrument),
+            BookEvent::new(
+                instrument,
+                vec![BookLevel::new(102.0, 700.0)],
+                vec![BookLevel::new(103.0, 600.0)],
+            ),
+        )]);
+        let fair_values = BTreeMap::from([(
+            SignalId::from("Midpoint:fair"),
+            SignalSnapshot {
+                value: SignalValue::Number(100.0),
+                is_valid: true,
+            },
+        )]);
+        let quantities: Vec<f64> = runtime
+            .collect_actor_intents_from_updates(&fair_values, &books, &[], true)
+            .into_iter()
+            .map(|intent| match intent {
+                OrderIntent::SubmitIoc { quantity, .. } => quantity,
+                other => panic!("unexpected intent {other:?}"),
+            })
+            .collect();
+        assert_eq!(quantities, expected, "{instrument}");
+    }
+}
+
+/// A leftover worth less than Crystal's minimum is flat only if no Aggressor
+/// can trade it. Float residue always is.
+#[test]
+fn a_leftover_an_aggressor_can_trade_is_not_flat() {
+    let crystal = "CRYSTAL.MONUSDC";
+    let quoter = || quoter_config_json("Quoter:q", crystal);
+    let aggressor = || aggressor_config_json("Aggressor:a", crystal);
+    for (actors, position, expected) in [
+        (vec![quoter()], 0.04, StrategyMode::Stopped),
+        (vec![aggressor()], 0.04, StrategyMode::ReducePosition),
+        (vec![quoter(), aggressor()], 0.04, StrategyMode::ReducePosition),
+        (vec![quoter(), aggressor()], 1e-13, StrategyMode::Stopped),
+    ] {
+        let mut runtime = reducing_under_a_minimum_of_5(crystal, &actors, position);
+        let marks = BTreeMap::from([(InstrumentId::from(crystal), 100.0)]);
+        runtime.stop_reduce_position_when_flat(false, Some(&marks));
+        assert_eq!(runtime.state.mode, expected, "{position} with {actors:?}");
+    }
+}
+
 /// A configured order size is sent as it is, never rounded, so one off the
 /// venue's size grid fails the build instead of every order.
 #[test]
