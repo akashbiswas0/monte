@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from contextlib import redirect_stderr
+import io
 import json
 from pathlib import Path
 import shutil
@@ -310,11 +312,41 @@ class TestNatsAuthUnit(unittest.TestCase):
             ]
         }
         with patch.object(nats_auth_rollout, "fetch_connz", return_value=connz):
-            with self.assertRaisesRegex(RuntimeError, "would disconnect strategy-alpha;"):
+            with self.assertRaisesRegex(RuntimeError, "strategy-alpha is not in the new config"):
                 nats_auth_rollout.enforce_rollout(config)
             for kwargs in ({"strategies": [strategy]}, {"force": True}):
-                summary = nats_auth_rollout.enforce_rollout(config, **kwargs)
+                with redirect_stderr(io.StringIO()):
+                    summary = nats_auth_rollout.enforce_rollout(config, **kwargs)
                 self.assertTrue(summary["connz"]["ok"])
+                self.assertEqual(
+                    [c["authorized_user"] for c in summary["would_disconnect"]],
+                    ["strategy-alpha"] if "force" in kwargs else [],
+                )
+
+    def test_enforce_reports_every_client_it_would_disconnect(self) -> None:
+        users = [None, "strategy-alpha", "dev-readonly", "recorder-old", "live-viewer"]
+        connz = {
+            "connections": [
+                {"cid": cid, "name": user or "stray", "authorized_user": user}
+                for cid, user in enumerate(users)
+            ]
+        }
+        expected = (
+            r"(?s)1 connection\(s\) unauthenticated .*\(stray\): restart"
+            r".*dev-readonly .*--include-dev-readonly"
+            r".*recorder-old .*--services-config"
+            r".*strategy-alpha .*--discover-strategies"
+        )
+        with patch.object(nats_auth_rollout, "fetch_connz", return_value=connz):
+            with self.assertRaisesRegex(RuntimeError, expected) as caught:
+                nats_auth_rollout.enforce_rollout(_sample_config())
+            self.assertNotIn("live-viewer", str(caught.exception))
+            with redirect_stderr(io.StringIO()) as stderr:
+                summary = nats_auth_rollout.enforce_rollout(_sample_config(), force=True)
+        self.assertRegex(stderr.getvalue(), expected)
+        self.assertEqual(
+            [c["authorized_user"] for c in summary["would_disconnect"]], users[:-1]
+        )
 
 
 class TestNatsAuthLiveServerRollout(unittest.TestCase):
