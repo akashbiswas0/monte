@@ -621,8 +621,8 @@
       // Keep supported venues selectable even when the date range has no data.
       const supportedExchanges = [
         "AFPERPS", "ARCX", "ASTER", "ATLAS", "BASED", "BATS", "BINANCE", "BITGET", "BULLET", "BYBIT", "CDC", "COINBASE", "CRYSTAL", "DB", "EDGX",
-        "EDGEX", "EXTENDED", "GATE", "GUM", "HELLOTRADE", "HYPERLIQUID", "IEXG", "KALSHI", "KRAKEN", "KUCOIN", "KURU1", "LIGHTER", "OKX", "ONDO",
-        "PENDLE", "PENDLELOB", "PHOENIX", "POLYMARKET", "PYTH", "QFEX", "SLIPSTREAM", "TRAVIX", "UNIV3", "UNIV4", "XNAS", "XNYS",
+        "EDGEX", "EXTENDED", "GATE", "GUM", "HELLOTRADE", "HYPERLIQUID", "IEXG", "KALSHI", "KRAKEN", "KUCOIN", "KURU1", "KURU2", "LIGHTER", "OKX", "ONDO",
+        "PENDLE", "PENDLELOB", "PHOENIX", "POLYMARKET", "PYTH", "QFEX", "SLIPSTREAM", "TRAVIX", "UNIV3", "UNIV4", "UPBIT", "XNAS", "XNYS",
       ];
       const counts = new Map(key === "exchange" ? supportedExchanges.map(name => [name, 0]) : []);
       const optionExchanges = new Map();
@@ -706,7 +706,7 @@
     function applyFilters() {
       writeFilters();
       renderFilters();
-      if (loadedFilterKey !== coverageFilterKey()) loadCoverage();
+      if (requestedFilterKey !== coverageFilterKey()) loadCoverage();
     }
 
     function setDefaultDateRange() {
@@ -843,7 +843,7 @@
 
     let coverageRequest = 0;
     let coverageAbort;
-    let loadedFilterKey;
+    let requestedFilterKey;
     function coverageFilterKey() {
       return JSON.stringify(Object.values(filterState).map(values => values === null ? null : [...values].sort()));
     }
@@ -858,7 +858,6 @@
       if (coverageData && coverageData.colo !== els.colo.value) {
         // Don't show the previous location's coverage under the new label.
         coverageData = null;
-        loadedFilterKey = undefined;
         els.summary.replaceChildren();
         els.exchanges.replaceChildren();
         updateExpandButton();
@@ -867,7 +866,7 @@
       const request = ++coverageRequest;
       coverageAbort?.abort();
       coverageAbort = new AbortController();
-      const filterKey = coverageFilterKey();
+      requestedFilterKey = coverageFilterKey();
       setLoading(true);
       try {
         const url = new URL(window.location.href);
@@ -896,12 +895,13 @@
         }
         if (request !== coverageRequest) return;
         showColo(payload.colo);
-        loadedFilterKey = filterKey;
         coverageData = payload;
         renderFilters();
         render(payload);
+        setLoading(false);
       } catch (error) {
         if (request !== coverageRequest || error.name === "AbortError") return;
+        requestedFilterKey = undefined;
         els.status.textContent = "error";
         els.warnings.textContent = [rangeNotice, error.message].filter(Boolean).join(" | ");
         els.warnings.style.display = "block";
@@ -915,8 +915,6 @@
         els.exchanges.innerHTML = "";
         updateExpandButton();
         els.empty.style.display = "block";
-      } finally {
-        if (request === coverageRequest) setLoading(false);
       }
     }
 
