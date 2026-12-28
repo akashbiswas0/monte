@@ -268,7 +268,8 @@ authorization {
        --services-config /etc/monte/production-services.json \
        --discover-strategies --execute
      ```
-     This re-verifies `/connz?auth=1`, writes `/etc/nats-server.conf` (`0640
+     This re-verifies `/connz?auth=1`, refuses if a connected user is missing
+     from the new configuration, writes `/etc/nats-server.conf` (`0640
      root:nats`), validates with `nats-server -t`, runs
      `systemctl reload nats-server` (keeping all credentialed clients connected
      and enforcing their subject permissions immediately), and probes that an

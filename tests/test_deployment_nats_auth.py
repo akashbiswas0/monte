@@ -9,8 +9,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
-from monte.deployment import nats_auth
+from monte.deployment import nats_auth, nats_auth_rollout
 from monte.deployment.recorded_instruments import NATIVE_ID_RECORDERS
 from monte.deployment.services import (
     DATABENTO_DATASETS,
@@ -296,6 +297,24 @@ class TestNatsAuthUnit(unittest.TestCase):
         ok_report = nats_auth.check_connz_auth(all_auth)
         self.assertTrue(ok_report.ok)
         self.assertEqual(len(ok_report.authenticated), 2)
+
+    def test_enforce_refuses_to_disconnect_a_user_missing_from_the_new_config(self) -> None:
+        config = _sample_config()
+        strategy = nats_auth.StrategyAuthSpec(
+            strategy_id="alpha", unit_name="monte-strategy-alpha.service"
+        )
+        connz = {
+            "connections": [
+                {"cid": cid, "name": spec.user, "authorized_user": spec.user}
+                for cid, spec in enumerate(nats_auth.users_for_deployment(config, [strategy]))
+            ]
+        }
+        with patch.object(nats_auth_rollout, "fetch_connz", return_value=connz):
+            with self.assertRaisesRegex(RuntimeError, "would disconnect strategy-alpha;"):
+                nats_auth_rollout.enforce_rollout(config)
+            for kwargs in ({"strategies": [strategy]}, {"force": True}):
+                summary = nats_auth_rollout.enforce_rollout(config, **kwargs)
+                self.assertTrue(summary["connz"]["ok"])
 
 
 class TestNatsAuthLiveServerRollout(unittest.TestCase):

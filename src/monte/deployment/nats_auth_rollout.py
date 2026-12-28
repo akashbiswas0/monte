@@ -252,6 +252,14 @@ def enforce_rollout(
             f"{len(report.unauthenticated)} connection(s) are still unauthenticated "
             f"or using {no_auth_user!r}; restart those units first (or pass --force)"
         )
+    # The reload disconnects every user the new config doesn't list.
+    connected = {conn.authorized_user for conn in report.authenticated}
+    unlisted = sorted(connected - {spec.user for spec in users})
+    if unlisted and not force:
+        raise RuntimeError(
+            f"the new config would disconnect {', '.join(unlisted)}; add the missing units, "
+            "such as with --discover-strategies, or stop them first (or pass --force)"
+        )
     if not execute:
         return summary
 
@@ -403,7 +411,7 @@ def build_parser() -> argparse.ArgumentParser:
     enforce_parser.add_argument(
         "--force",
         action="store_true",
-        help="Enable enforcement even if unauthenticated connections are present",
+        help="Enable enforcement even if it disconnects clients",
     )
     enforce_parser.add_argument(
         "--execute",
