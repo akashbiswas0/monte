@@ -259,11 +259,13 @@ class MarketChartHistory {
     const activeByInst = new Map();   // inst -> Map<strategyId, Map<orderId, order>>
     const filledByInst = new Map();   // inst -> Map<strategyId, Map<orderId, order>>
     const stratMeta = new Map();      // strategyId -> { timestampNs }
+    const stale = new Set();          // strategies whose status is late
 
     for (const strategy of strategies.values()) {
       const sId = strategy.strategy_id;
-      const online = strategyTelemetryStatus(strategy).label === "Online";
-      if (!online) continue;
+      const { label } = strategyTelemetryStatus(strategy);
+      if (label === "Stale") stale.add(sId);
+      if (label !== "Online") continue;
       stratMeta.set(sId, { timestampNs: Number(strategy.timestamp_ns) });
 
       for (const actor of strategy.actors || []) {
@@ -318,6 +320,8 @@ class MarketChartHistory {
         ...(filledByInst.get(inst)?.keys() || []),
       ]);
       for (const sId of stratIds) {
+        // A late status says nothing about the orders, so they stay as they are.
+        if (stale.has(sId)) continue;
         let store = entry.orders.get(sId);
         if (!store) {
           store = { active: new Map(), history: [] };
