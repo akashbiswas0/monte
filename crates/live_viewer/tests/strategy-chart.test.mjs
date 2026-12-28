@@ -177,3 +177,31 @@ test("a late status leaves the market chart's orders and fills as they are", () 
   assert.deepEqual(Array.from(orders.get("one").history, order => order.outcome), ["active"]);
   assert.deepEqual(Array.from(fills.get("one").events, fill => fill.qty), [2]);
 });
+
+test("a restart during a late status keeps the two sessions' orders and fills apart", () => {
+  const context = charts();
+  const history = vm.runInContext("new MarketChartHistory()", context);
+  const start = 1_800_000_000_000;
+  // Both sessions use the same order ID.
+  const session = (session_id, startMs, price, filled) => ({
+    strategy_id: "one", session_id, timestamp_ns: startMs * 1e6, actors: [], recently_filled_orders: [],
+    active_orders: [{
+      internal_order_id: "1", instrument: "TEST.USD", side: "buy", price, quantity: 5, remaining_quantity: 5 - filled,
+      filled_quantity: filled, created_timestamp: startMs * 1e6, updated_timestamp: startMs * 1e6,
+    }],
+  });
+  const before = session("a", start, 9, 2);
+  const after = session("b", start + 6000, 8, 1);
+  const books = new Map([["TEST.USD", { bids: [{ price: 9 }], asks: [{ price: 11 }] }]]);
+  let label;
+  const helpers = {
+    canonicalInstrument: String, finiteOrNull: Number, strategyTelemetryStatus: () => ({ label }),
+  };
+  for (const [seconds, status, strategy] of [[1, "Online", before], [5, "Stale", before], [6, "Online", after]]) {
+    label = status;
+    history.recordSnapshot(start + seconds * 1000, books, new Map([["one", strategy]]), helpers);
+  }
+  const { orders, fills } = history.byInstrument.get("TEST.USD");
+  assert.deepEqual(Array.from(orders.get("one").history, order => `${order.price} ${order.outcome}`), ["9 filled", "8 active"]);
+  assert.deepEqual(Array.from(fills.get("one").events, fill => `${fill.qty} at ${fill.price}`), ["2 at 9", "1 at 8"]);
+});
