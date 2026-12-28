@@ -120,10 +120,11 @@ class HistoricalDispatchTests(unittest.TestCase):
         midnight = parse_timestamp_ns("2026-06-02T00:00:00Z")
         first, second = plan.shards
         self.assertEqual(first.stdin_spec["start_ts"], midnight - 86_400 * 10**9)
-        self.assertEqual(first.stdin_spec["end_ts"], midnight)
+        self.assertEqual(first.stdin_spec["end_ts"], midnight - 1)
         self.assertEqual(second.stdin_spec["start_ts"], midnight - 1)
         self.assertEqual(second.stdin_spec["init_ts"], midnight - 1)
-        self.assertEqual(second.start_ns, midnight)
+        self.assertEqual(second.stdin_spec["end_ts"], midnight + 86_400 * 10**9)
+        self.assertEqual((first.end_ns, second.start_ns), (midnight, midnight))
 
     def test_a_job_over_several_days_refuses_an_end_sampler(self) -> None:
         self.assertEqual(len(self._plan([{"type": "EndSampler"}], days=1).shards), 1)

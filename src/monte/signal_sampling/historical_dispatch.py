@@ -241,11 +241,12 @@ def build_signal_sampling_plan(
             shard_start_ns=shard_start,
             lookback_ns=lookback_ns,
         )
-        # A run's clocks first tick after its start, so a later day starts
-        # early enough to sample a tick at midnight.
+        # A run's clocks first tick after its start, so days meet a nanosecond
+        # before midnight and the later one samples a tick at midnight.
         sampling_start_ns = shard_start - (shard_start > start_ns)
+        sampling_end_ns = shard_end - (shard_end < end_ns)
         init_ns = min(init_ns, sampling_start_ns)
-        shard_spec = _shard_signal_sampling_spec(spec, init_ns, sampling_start_ns, shard_end)
+        shard_spec = _shard_signal_sampling_spec(spec, init_ns, sampling_start_ns, sampling_end_ns)
         output_path = _shard_output_path(
             server=server,
             output_root=output_root,
