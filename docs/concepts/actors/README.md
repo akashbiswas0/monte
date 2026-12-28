@@ -203,9 +203,9 @@ types:
 
 Every order is checked against the venue's size grid, minimum quantity, and
 minimum notional value (`price × quantity`, `OrderSizeRules`), read from the
-venue at startup live (every live venue except Crystal, which sets none yet)
-and from the recording/spec in simulation (plus the 10 USDC live minimum on
-Hyperliquid main-dex perps):
+venue at startup live and from the recording/spec in simulation (plus the live
+minimum value on Aftermath, HelloTrade and Hyperliquid, which recordings do
+not hold):
 
 - **Configured `quantity` is never rounded:** a `quantity` off the venue's size
   grid or below its minimum quantity fails strategy build immediately.
