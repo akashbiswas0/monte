@@ -206,6 +206,9 @@ def build_signal_sampling_plan(
     )
 
     day_ranges = split_by_utc_day(start_ns, end_ns)
+    # Days meet a nanosecond before midnight, which leaves nothing of this one.
+    if len(day_ranges) > 1 and day_ranges[0][1] - start_ns == 1:
+        del day_ranges[0]
     # Its row covers the whole run, which no single day replays.
     if len(day_ranges) > 1 and any(
         isinstance(sampler, dict) and sampler.get("type") == "EndSampler"
@@ -237,7 +240,7 @@ def build_signal_sampling_plan(
         counts_by_server[server.name] += 1
         init_ns = shard_init_ns(
             original_init_ns=original_init_ns,
-            overall_start_ns=start_ns,
+            overall_start_ns=day_ranges[0][0],
             shard_start_ns=shard_start,
             lookback_ns=lookback_ns,
         )

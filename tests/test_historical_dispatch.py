@@ -126,12 +126,20 @@ class HistoricalDispatchTests(unittest.TestCase):
         self.assertEqual(second.stdin_spec["end_ts"], midnight + 86_400 * 10**9)
         self.assertEqual((first.end_ns, second.start_ns), (midnight, midnight))
 
+    def test_a_job_from_a_nanosecond_before_midnight_has_no_empty_first_day(self) -> None:
+        midnight = parse_timestamp_ns("2026-06-02T00:00:00Z")
+        init = midnight - 60 * 10**9
+        (shard,) = self._plan([], days=2, init_ts=init, start_ts=midnight - 1).shards
+        self.assertEqual(shard.partition.date, "2026-06-02")
+        self.assertEqual(shard.stdin_spec["init_ts"], init)
+        self.assertEqual(shard.stdin_spec["start_ts"], midnight - 1)
+
     def test_a_job_over_several_days_refuses_an_end_sampler(self) -> None:
         self.assertEqual(len(self._plan([{"type": "EndSampler"}], days=1).shards), 1)
         with self.assertRaisesRegex(ValueError, "does not support EndSampler"):
             self._plan([{"type": "EndSampler"}], days=2)
 
-    def _plan(self, samplers: list[dict], days: int):
+    def _plan(self, samplers: list[dict], days: int, **changes):
         return build_signal_sampling_plan(
             config=DispatchConfig.from_dict(
                 {"colo": "fal", "servers": [{"name": "s1", "market_data_root": "/data/market_data"}]}
@@ -143,6 +151,7 @@ class HistoricalDispatchTests(unittest.TestCase):
                 "feeds": [{"instrument": "KURU1.MONUSDC"}],
                 "start_ts": "2026-06-01T00:00:00Z",
                 "end_ts": f"2026-06-{days + 1:02d}T00:00:00Z",
+                **changes,
             },
             allow_missing_manifests=True,
         )
