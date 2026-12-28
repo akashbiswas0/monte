@@ -12,6 +12,7 @@ use monte_config::{
 };
 use monte_core::venue_capabilities::venue_capabilities_for_instrument;
 use monte_core::{ActorId, BookEvent, InstrumentId, Side, SignalId, StrategyId};
+use monte_engine::SourceExchange;
 use monte_execution::{CancelOrderIdentifier, OrderManager};
 use monte_signals::{SignalNotification, SignalSnapshot, SignalUpdate};
 use serde_json::{Map, Value};
@@ -35,6 +36,9 @@ pub struct ActorSlot {
     pub instrument: InstrumentId,
     pub tick_size: f64,
     pub order_rules: OrderSizeRules,
+    /// Aftermath values orders at its mark. Use the PnL mark as a proxy,
+    /// with zero until a valid mark arrives. Other venues use the order price.
+    pub(crate) minimum_mark: Option<f64>,
     pub resting_orders: Vec<RestingOrder>,
     pub in_flight_ioc: InFlightIoc,
     pub can_cancel_pending_submit: bool,
@@ -72,6 +76,7 @@ impl ActorSlot {
             instrument: instrument.into(),
             tick_size,
             order_rules: OrderSizeRules::default(),
+            minimum_mark: None,
             resting_orders: Vec::new(),
             in_flight_ioc: InFlightIoc::default(),
             can_cancel_pending_submit: true,
@@ -115,8 +120,28 @@ impl ActorSlot {
     }
 
     pub fn with_order_rules(mut self, order_rules: OrderSizeRules) -> Self {
+        self.minimum_mark = (order_rules.min_notional > 0.0
+            && matches!(
+                SourceExchange::from_instrument(&self.instrument),
+                SourceExchange::AftermathPerps
+            ))
+        .then_some(0.0);
         self.order_rules = order_rules;
         self
+    }
+
+    // Keep the original rules for flatness, notices and the next mark.
+    fn actor_order_rules(&self) -> OrderSizeRules {
+        let mut rules = self.order_rules;
+        if let Some(mark) = self.minimum_mark {
+            rules.min_quantity = if mark > 0.0 {
+                rules.min_quantity.max(rules.min_notional / mark)
+            } else {
+                f64::INFINITY
+            };
+            rules.min_notional = 0.0;
+        }
+        rules
     }
 
     pub fn with_resting_orders(mut self, resting_orders: Vec<RestingOrder>) -> Self {
@@ -469,6 +494,39 @@ impl StrategyRuntime {
         &self.actors
     }
 
+    pub(crate) fn update_minimum_marks(&mut self, marks: Option<&BTreeMap<InstrumentId, f64>>) {
+        for slot in &mut self.actors {
+            let Some(previous) = slot.minimum_mark else {
+                continue;
+            };
+            let mark = marks
+                .and_then(|m| m.get(&slot.instrument))
+                .copied()
+                .filter(|p| p.is_finite() && *p > 0.0)
+                .unwrap_or(0.0);
+            if previous == mark {
+                continue;
+            }
+            let was_allowed = slot
+                .actor_order_rules()
+                .meets_min_quantity(slot.order_quantity);
+            slot.minimum_mark = Some(mark);
+            // The mark can move independently of the Actor's valuation.
+            // A reducing order may also be clipped to the remaining position.
+            if self.state.mode == StrategyMode::ReducePosition
+                || was_allowed
+                    != slot
+                        .actor_order_rules()
+                        .meets_min_quantity(slot.order_quantity)
+            {
+                self.quote_hold = None;
+                if !self.reference_wakeups.contains(&slot.instrument) {
+                    self.reference_wakeups.push(slot.instrument.clone());
+                }
+            }
+        }
+    }
+
     pub(crate) fn actors_mut(&mut self) -> &mut [ActorSlot] {
         self.quote_hold = None;
         &mut self.actors
@@ -622,7 +680,7 @@ impl StrategyRuntime {
                 fair,
                 position,
                 slot.tick_size,
-                slot.order_rules,
+                slot.actor_order_rules(),
                 &slot.resting_orders,
             )
             .map(|range| (position, range));
@@ -1004,7 +1062,7 @@ impl StrategyRuntime {
                 ask_fair_value: side_fair_value(&slot.ask_valuation),
                 book,
                 tick_size: slot.tick_size,
-                order_rules: slot.order_rules,
+                order_rules: slot.actor_order_rules(),
                 can_cancel_pending_submit: slot.can_cancel_pending_submit,
                 resting_orders: Cow::Borrowed(&slot.resting_orders),
                 in_flight_ioc: slot.in_flight_ioc,

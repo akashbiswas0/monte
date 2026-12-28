@@ -1381,6 +1381,7 @@ impl StrategyEngine {
         // Actors, so they see the mode it sets. Only here: an order event's
         // cycle is for that order, and a boundary is not one of its events.
         self.strategy.state.apply_trading_hours(timestamp);
+        self.strategy.update_minimum_marks(marks);
         // After the marks too, which may have just entered `ReducePosition`.
         self.strategy
             .stop_reduce_position_when_flat(self.order_manager.has_open_orders(), marks);
@@ -1670,6 +1671,7 @@ impl StrategyEngine {
             let fair_values = self.signal_snapshots();
             if pnl_values_changed {
                 cycle.pnl_mark_values = self.pnl_mark_values_from(&fair_values);
+                self.strategy.update_minimum_marks(cycle.pnl_mark_values.as_ref());
             }
             if actor_values_changed && self.feeds_valid() {
                 let books = self.aggregate_books();
@@ -1709,6 +1711,8 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
         let notifications = signal_notifications.as_slice();
+        cycle.pnl_mark_values = self.pnl_mark_values_from(fair_values);
+        self.strategy.update_minimum_marks(cycle.pnl_mark_values.as_ref());
         if feeds_valid {
             self.collect_signal_tail_actions_from(
                 timestamp,
@@ -1720,7 +1724,6 @@ impl StrategyEngine {
             )?;
         }
 
-        cycle.pnl_mark_values = self.pnl_mark_values_from(fair_values);
         cycle.end_of_packet_signal_notifications = signal_notifications.into_stored();
         #[cfg(feature = "profiling")]
         match trigger_type {
@@ -1781,6 +1784,7 @@ impl StrategyEngine {
         timestamp: Timestamp,
     ) -> Option<StrategyMetrics> {
         let pnl_mark_values = self.pnl_mark_values_from(fair_values);
+        self.strategy.update_minimum_marks(pnl_mark_values.as_ref());
         self.mark_to_pnl_mark_values(pnl_mark_values.as_ref(), timestamp)
     }
 
