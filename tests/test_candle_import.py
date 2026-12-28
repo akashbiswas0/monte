@@ -126,6 +126,13 @@ class CandleImportTests(unittest.TestCase):
             self.download("HYPERLIQUID.BTCUSDCP")
 
     @patch("monte.market_data.candles._request")
+    def test_hyperliquid_markets_in_thousands_keep_their_lower_case_k(self, request):
+        candle = dict(t=0, T=DAY - 1, i="1d", s="kPEPE", o="12", h="14", l="11", c="13", v="5")
+        request.side_effect = [{"universe": [{"name": "KAS"}, {"name": "kPEPE"}]}, [candle]]
+        self.assertEqual(self.download("HYPERLIQUID.KPEPEUSDCP")[0]["volume"], 5)
+        self.assertEqual(request.call_args.kwargs["body"]["req"]["coin"], "kPEPE")
+
+    @patch("monte.market_data.candles._request")
     def test_okx_paginates_at_history_candles_limit(self, request):
         def page(start_idx, end_idx):
             rows = [[str(i * DAY), *OHLC, "500", "5", "60", "1"] for i in range(end_idx - 1, start_idx - 1, -1)]
