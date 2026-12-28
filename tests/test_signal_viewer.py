@@ -440,28 +440,25 @@ class SignalViewerTests(unittest.TestCase):
         self.assertNotIn("B/A", two_sided)
 
     def test_order_book_ladder_keeps_the_levels_of_a_very_cheap_market_apart(self) -> None:
-        result = _run_order_book_js(
-            """
-            function frameBooks(frame) { return frame.books || []; }
-            const book = {
-              instrument: "BITGET.PEPEUSDT",
-              bids: [
-                { price: 0.000003743, quantity: 266166156 },
-                { price: 0.000003742, quantity: 6933752 },
-              ],
-              asks: [
-                { price: 0.000003744, quantity: 27237985 },
-                { price: 0.000003745, quantity: 1101383290 },
-              ],
-              best_bid: { price: 0.000003743, quantity: 266166156 },
-              best_ask: { price: 0.000003744, quantity: 27237985 },
-            };
-            bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
-            const rows = renderDenseBook(book, bookMeta(book), null, null);
-            this.__result = rows.map(row => row.match(/>(0[.][0-9]+)</)[1]);
-            """
-        )
-        self.assertEqual(result, ["0.000003745", "0.000003744", "0.000003743", "0.000003742"])
+        # Bitget's PEPE, and Gate's BDX_BTC with more digits.
+        for prices in (
+            ["0.000003745", "0.000003744", "0.000003743", "0.000003742"],
+            ["0.00000113360", "0.00000113359", "0.00000113358", "0.00000113357"],
+        ):
+            result = _run_order_book_js(
+                """
+                function frameBooks(frame) { return frame.books || []; }
+                const level = price => ({ price: Number(price), quantity: 5 });
+                const [ask2, ask1, bid1, bid2] = PRICES.map(level);
+                const book = {
+                  instrument: "TEST.USD", bids: [bid1, bid2], asks: [ask1, ask2], best_bid: bid1, best_ask: ask1,
+                };
+                bookDisplayMeta = inferBookDisplayMeta([{ books: [book] }]);
+                const rows = renderDenseBook(book, bookMeta(book), null, null);
+                this.__result = rows.map(row => row.match(/>(0[.][0-9]+)</)[1]);
+                """.replace("PRICES", json.dumps(prices))
+            )
+            self.assertEqual(result, prices)
 
     def test_a_long_trace_still_gets_its_timeline(self) -> None:
         result = _run_viewer_js(

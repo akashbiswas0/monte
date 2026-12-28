@@ -144,7 +144,7 @@ function finalizeBookStats(stats) {
   return stats;
 }
 
-/// At least five significant digits of the lowest best price, while the
+/// At least six significant digits of the lowest best price, while the
 /// highest one still fits an exact integer.
 function inferPriceKeyDecimals(frames) {
   let lowest = Infinity;
@@ -157,7 +157,7 @@ function inferPriceKeyDecimals(frames) {
       highest = Math.max(highest, price);
     }
   }
-  return Math.max(8, Math.min(4 - Math.floor(Math.log10(lowest)), 14 - Math.floor(Math.log10(highest))));
+  return Math.max(8, Math.min(5 - Math.floor(Math.log10(lowest)), 14 - Math.floor(Math.log10(highest))));
 }
 
 function inferBookDisplayMeta(frames) {
