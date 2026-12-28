@@ -13,6 +13,7 @@ mod feed_overrides;
 mod iteration_validation;
 pub mod phoenix;
 mod price_collar;
+mod signal_rename;
 mod signal_runner;
 mod trading_hours;
 mod validation;
@@ -27,7 +28,8 @@ pub use aftermath_perps::{
     AftermathPerpsVenueConfig, DEFAULT_AFPERPS_MAX_GAS_BUDGET_MIST,
 };
 pub use actor_config::{
-    ActorConfig, ActorFields, AggressorConfig, IterationConfig, PriceChangeMode, QuoterConfig,
+    ActorConfig, ActorFields, AggressorConfig, EdgeConfig, IterationConfig, PriceChangeMode,
+    QuoterConfig,
 };
 pub use atlas::AtlasVenueConfig;
 pub use based::{

@@ -499,13 +499,23 @@ impl StrategyEngine {
             .needs_unmet(&self.market_data, &self.market_data)
     }
 
-    /// The feeds whose book the strategy needs and `market_data`, its own
-    /// engine or one shared with other strategies, does not have. Unlike
-    /// [`Self::unseeded_feeds`], a feed that has gone silent since it seeded is
-    /// not one.
-    pub fn feeds_without_book_in(&self, market_data: &MarketDataEngine) -> Vec<&InstrumentId> {
+    /// The feeds whose missing book has held the strategy since it started, as
+    /// `market_data`, its own engine or one shared with other strategies, has
+    /// them. None once every feed has been valid together: a book lost after
+    /// that, such as in a recording gap, held the strategy only from then on.
+    pub fn feeds_never_seeded_in(&self, market_data: &MarketDataEngine) -> Vec<&InstrumentId> {
+        if self.feeds_seen_valid {
+            return Vec::new();
+        }
         self.feed_indices
             .needed_books_missing(&self.market_data, market_data)
+    }
+
+    /// The needed feeds whose book was missing or crossed at the last cycle,
+    /// each with when it was lost. Only a loss after every feed had been valid
+    /// together counts; [`Self::feeds_never_seeded_in`] covers one before.
+    pub fn missing_books_since(&self) -> BTreeMap<InstrumentId, Timestamp> {
+        self.feed_indices.missing_books_since(&self.market_data)
     }
 
     #[cfg(feature = "profiling")]
@@ -1381,6 +1391,7 @@ impl StrategyEngine {
         // Actors, so they see the mode it sets. Only here: an order event's
         // cycle is for that order, and a boundary is not one of its events.
         self.strategy.state.apply_trading_hours(timestamp);
+        self.strategy.update_minimum_marks(marks);
         // After the marks too, which may have just entered `ReducePosition`.
         self.strategy
             .stop_reduce_position_when_flat(self.order_manager.has_open_orders(), marks);
@@ -1436,6 +1447,10 @@ impl StrategyEngine {
         self.feed_indices
             .track_traded_books(data, self.strategy.actors());
         self.feed_indices.update_instrument_wakeups(data);
+        if self.feeds_seen_valid {
+            self.feed_indices
+                .note_missing_books(data, timestamp, feeds_valid);
+        }
         self.feed_indices
             .instrument_wakeups
             .append(&mut self.strategy.reference_wakeups);
@@ -1611,6 +1626,9 @@ impl StrategyEngine {
         {
             self.strategy.wake_order_reference(id, usability_changed);
         }
+        for id in self.valuation_batch.changed_edges(&self.market_data) {
+            self.strategy.wake_edge(id);
+        }
     }
 
     fn collect_end_of_packet_cycle(
@@ -1626,6 +1644,7 @@ impl StrategyEngine {
             CycleNotifications::Store(signal_notifications),
             ActionTriggerType::EndOfPacket,
         )?;
+        self.valuation_batch.capture_edges(&self.market_data);
         self.finish_packet_cleanup();
         Ok(())
     }
@@ -1643,6 +1662,7 @@ impl StrategyEngine {
             CycleNotifications::Store(signal_notifications),
             ActionTriggerType::TimeClock,
         )?;
+        self.valuation_batch.capture_edges(&self.market_data);
         self.market_data.on_time_clock_cleanup();
         self.finish_packet_cleanup();
         Ok(())
@@ -1670,6 +1690,7 @@ impl StrategyEngine {
             let fair_values = self.signal_snapshots();
             if pnl_values_changed {
                 cycle.pnl_mark_values = self.pnl_mark_values_from(&fair_values);
+                self.strategy.update_minimum_marks(cycle.pnl_mark_values.as_ref());
             }
             if actor_values_changed && self.feeds_valid() {
                 let books = self.aggregate_books();
@@ -1709,6 +1730,8 @@ impl StrategyEngine {
         #[cfg(feature = "profiling")]
         let cycle_start = profile_start(self.profile.enabled());
         let notifications = signal_notifications.as_slice();
+        cycle.pnl_mark_values = self.pnl_mark_values_from(fair_values);
+        self.strategy.update_minimum_marks(cycle.pnl_mark_values.as_ref());
         if feeds_valid {
             self.collect_signal_tail_actions_from(
                 timestamp,
@@ -1720,7 +1743,6 @@ impl StrategyEngine {
             )?;
         }
 
-        cycle.pnl_mark_values = self.pnl_mark_values_from(fair_values);
         cycle.end_of_packet_signal_notifications = signal_notifications.into_stored();
         #[cfg(feature = "profiling")]
         match trigger_type {
@@ -1781,6 +1803,7 @@ impl StrategyEngine {
         timestamp: Timestamp,
     ) -> Option<StrategyMetrics> {
         let pnl_mark_values = self.pnl_mark_values_from(fair_values);
+        self.strategy.update_minimum_marks(pnl_mark_values.as_ref());
         self.mark_to_pnl_mark_values(pnl_mark_values.as_ref(), timestamp)
     }
 
@@ -2384,6 +2407,10 @@ fn order_manager_from_options(options: &RuntimeBuildOptions) -> OrderManager {
 fn actor_order_event_kind(event: &OrderEvent) -> ActorOrderEventKind {
     match event {
         OrderEvent::Accepted { .. } => ActorOrderEventKind::Accepted,
+        OrderEvent::Rejected {
+            reason: monte_execution::RejectReason::OrderNotLive(_),
+            ..
+        } => ActorOrderEventKind::ModifyParentNotLive,
         OrderEvent::Rejected { reason, .. } => ActorOrderEventKind::Rejected {
             reason: reason.to_string(),
         },

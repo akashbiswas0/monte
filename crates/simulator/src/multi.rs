@@ -1,6 +1,7 @@
 use crate::{
-    LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, SimulatedFillLogRecord,
-    SimulatedOrderLogRecord, SimulatorClock, SimulatorTimeline, supports_venue_time,
+    LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, RewardRanges,
+    RewardSample, SimulatedFillLogRecord, SimulatedOrderLogRecord, SimulatorClock,
+    SimulatorTimeline, supports_venue_time,
 };
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{MarketDataPacket, SourceExchange};
@@ -109,6 +110,24 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         &self.gas
     }
 
+    /// Sample `instrument`'s orders at each of `ranges`, oldest first, to work
+    /// out Pendle's maker rewards.
+    pub fn with_reward_ranges(
+        mut self,
+        instrument: &InstrumentId,
+        ranges: Arc<[RewardRanges]>,
+    ) -> Result<Self, ExecutionError> {
+        self.simulator_for_mut(instrument)?.meter_rewards(ranges);
+        Ok(self)
+    }
+
+    /// `instrument`'s orders at each reward range reached so far.
+    pub fn reward_samples(&self, instrument: &InstrumentId) -> &[RewardSample] {
+        self.simulators
+            .get(instrument)
+            .map_or(&[], OrderBookExchangeSimulator::reward_samples)
+    }
+
     /// Charge each metered instrument for its requests in one `send_batch`,
     /// as its venue would split them into transactions. A batch of one
     /// instrument's requests, the usual case, is metered without a copy.
@@ -147,6 +166,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         self.simulators
             .values()
             .filter_map(OrderBookExchangeSimulator::next_work_timestamp)
+            .min()
+    }
+
+    /// The first [`Self::next_work_timestamp`] past `after`.
+    pub fn next_work_after(&self, after: Timestamp) -> Option<Timestamp> {
+        self.simulators
+            .values()
+            .filter_map(|simulator| simulator.next_work_after(after))
             .min()
     }
 

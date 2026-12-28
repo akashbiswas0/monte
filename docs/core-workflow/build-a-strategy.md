@@ -258,6 +258,10 @@ Some markets also pay a reward, such as MON, to whoever holds their `YT`. Give
 its rate in `holder_rewards` to see what a strategy would have earned; see
 [Rewards for holding PT or YT](../venues/market-data/pendle.md#rewards-for-holding-pt-or-yt).
 
+Pendle also pays makers for resting limit orders near the market rate. Set
+`maker_rewards` to see what the simulated orders would have earned, beside the
+PnL; see [Maker rewards](../venues/market-data/pendle-lob.md#maker-rewards).
+
 ### Funding in perpetual simulations
 
 Funding is off by default. Set `include_funding=True` on a
@@ -395,6 +399,8 @@ Use `StrategySimulationBatch` to replay several Strategies over the same
 window. It reads market data and evaluates the union of all Signals once, then
 fans the signal context out to each case; each case has its own order manager
 and simulator copy, so cases do not take each other's simulated liquidity.
+Each case gets the same result as running it alone, even when the others read
+different feeds or clocks.
 
 ```python
 from monte.strategy import SimulationCase, StrategySimulationBatch

@@ -1,5 +1,6 @@
 use super::gas::{Gas, GasSpec, resolve_gas};
 use super::holder_rewards::HolderRewardSpecs;
+use super::maker_rewards::{MakerRewards, MakerRewardsSpec};
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
 use monte_config::{StrategyConfig, ValidationRegistry};
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
@@ -20,7 +21,7 @@ use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
     LIGHTER_PLUS_FEE_BPS, LIGHTER_PREMIUM_FEE_BPS, LIGHTER_STANDARD_FEE_BPS, default_fee_bps,
 };
-use monte_venues::hyperliquid;
+use monte_venues::{aftermath_perps, hellotrade, hyperliquid};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de;
 use serde::{Deserialize, Deserializer};
@@ -44,6 +45,9 @@ struct RawSimulationSpec {
     /// The share of `YT` interest Pendle keeps, as a fraction.
     #[serde(default)]
     yield_fee_rate: Option<f64>,
+    /// What Pendle pays the makers of the `PENDLELOB` market of each instrument.
+    #[serde(default)]
+    maker_rewards: BTreeMap<InstrumentId, MakerRewardsSpec>,
     /// Rewards for holding a Pendle `PT` or `YT` on top of its yield.
     #[serde(default)]
     holder_rewards: HolderRewardSpecs,
@@ -117,6 +121,8 @@ pub(crate) struct SimulationSpec {
     pub(crate) include_yield: bool,
     pub(crate) holder_rewards: HolderRewardSpecs,
     pub(crate) settlements: Schedule,
+    /// `None` unless the spec lists `maker_rewards`.
+    pub(crate) maker_rewards: Option<MakerRewards>,
     pub(crate) include_markouts: bool,
     pub(crate) ignore_drawdown_limits: bool,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
@@ -196,6 +202,7 @@ impl SimulationSpec {
             include_yield: raw.include_yield,
             holder_rewards: raw.holder_rewards,
             settlements: Schedule::new(),
+            maker_rewards: None,
             include_markouts: raw.include_markouts,
             ignore_drawdown_limits: raw.ignore_drawdown_limits,
             strategy_cases,
@@ -309,6 +316,17 @@ impl SimulationSpec {
                 raw.yield_fee_rate.unwrap_or(DEFAULT_YIELD_FEE_RATE),
             )?;
         }
+        let maker_rewards = (!raw.maker_rewards.is_empty())
+            .then(|| {
+                MakerRewards::load(
+                    &spec.market_data_root,
+                    &raw.maker_rewards,
+                    &simulated,
+                    spec.start_ns,
+                    spec.end_ns,
+                )
+            })
+            .transpose()?;
         let gas = resolve_gas(&simulated, &raw.gas, |instrument| {
             recorded_base_asset(&spec.market_data_root, instrument.as_str())
                 .with_context(|| format!("failed to read {instrument}'s recorded base asset"))
@@ -317,6 +335,7 @@ impl SimulationSpec {
             order_rules,
             gas,
             settlements,
+            maker_rewards,
             ..spec
         })
     }
@@ -1157,6 +1176,15 @@ pub(crate) fn validate_order_size_inputs(
     Ok(())
 }
 
+/// The minimum order value of a venue whose recordings do not hold it.
+fn unrecorded_min_notional(instrument: &InstrumentId) -> Option<f64> {
+    match SourceExchange::from_instrument(instrument) {
+        SourceExchange::AftermathPerps => Some(aftermath_perps::MIN_ORDER_NOTIONAL),
+        SourceExchange::HelloTrade => Some(hellotrade::MIN_ORDER_NOTIONAL),
+        _ => hyperliquid::min_order_notional(instrument.as_str()),
+    }
+}
+
 /// Build an instrument's [`OrderSizeRules`] from explicit overrides and venue defaults.
 pub(crate) fn build_order_rules(
     instrument: &InstrumentId,
@@ -1166,7 +1194,7 @@ pub(crate) fn build_order_rules(
     OrderSizeRules {
         size_units: size_step.and_then(size_units_for_step),
         min_notional: min_notional
-            .or_else(|| hyperliquid::min_order_notional(instrument.as_str()))
+            .or_else(|| unrecorded_min_notional(instrument))
             .unwrap_or(0.0),
         min_quantity: 0.0,
     }
@@ -1433,11 +1461,10 @@ mod tests {
         );
     }
 
-    /// Hyperliquid main-dex perps default to 10 USDC and HIP-4 outcomes to
-    /// 1 USDC, unless the spec overrides `min_order_notionals`.
+    /// Aftermath, HelloTrade and Hyperliquid recordings hold no minimum value.
     #[test]
-    fn hyperliquid_markets_take_the_live_minimum() {
-        let dir = test_dir("hyperliquid-order-rules");
+    fn markets_without_a_recorded_minimum_take_the_live_one() {
+        let dir = test_dir("unrecorded-minimums");
         std::fs::write(dir.join("strategy.json"), minimal_strategy_json()).unwrap();
         let spec = |instrument: &str, rules: &str| {
             let simulation_path = dir.join("simulation.json");
@@ -1462,6 +1489,8 @@ mod tests {
                 .unwrap()
                 .order_rules[&InstrumentId::from(instrument)]
         };
+        assert_eq!(spec("AFPERPS.SUIUSDCP", "").min_notional, 1.0);
+        assert_eq!(spec("HELLOTRADE.BTCUSDCP", "").min_notional, 5.0);
         assert_eq!(spec("HYPERLIQUID.BTCUSDCP", "").min_notional, 10.0);
         assert_eq!(
             spec(

@@ -1,5 +1,6 @@
 mod delayed_trade_reference;
 mod latency_trace;
+mod maker_rewards;
 mod matching_clocks;
 mod pendle_lob_queue;
 mod shuffled_trades;
@@ -405,6 +406,31 @@ fn negative_fill_delta_requires_request_latencies_at_least_lookahead() {
             .validate()
             .is_ok()
     );
+}
+
+/// With no latency, a replay can leave a response queued after its last wakeup
+/// at that time. It must not hide work that comes later.
+#[test]
+fn work_left_queued_does_not_hide_the_next() {
+    let instrument = "BYBIT.BTCUSDTP";
+    let mut venue = MultiInstrumentOrderBookExchangeSimulator::new([(
+        InstrumentId::from(instrument),
+        OrderBookExchangeSimulatorConfig::new(0, 0),
+    )])
+    .unwrap();
+    venue
+        .submit(submit_request("left", instrument, Side::Buy))
+        .unwrap();
+    venue.advance_to(1);
+    assert_eq!(venue.next_work_after(0), Some(1));
+    assert_eq!(venue.next_work_after(1), None);
+
+    let mut later = submit_request("later", instrument, Side::Buy);
+    later.timestamp = 5;
+    venue.submit(later).unwrap();
+    assert_eq!(venue.next_work_timestamp(), Some(1));
+    assert_eq!(venue.next_work_after(1), Some(5));
+    assert_eq!(venue.next_work_after(5), None);
 }
 
 #[test]

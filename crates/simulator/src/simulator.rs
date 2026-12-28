@@ -1,6 +1,7 @@
 mod level_queue;
 pub(crate) mod level_queue_probe;
 mod level_venue;
+mod maker_rewards;
 mod pendle_amm;
 mod pendle_fee;
 mod pendle_lob;
@@ -37,6 +38,7 @@ use monte_feed::{
 };
 pub(crate) use level_queue::LevelQueuePosition;
 use level_queue::{LevelBook, LevelFeed, QueueModel};
+pub use maker_rewards::{QualifyingOrders, RewardRanges, RewardSample};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Bound,
@@ -228,6 +230,8 @@ pub struct OrderBookExchangeSimulator {
     fill_count: usize,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
+    /// Samples our orders for Pendle's maker rewards, when asked to.
+    reward_meter: Option<maker_rewards::RewardMeter>,
 }
 
 impl OrderBookExchangeSimulator {
@@ -297,6 +301,7 @@ impl OrderBookExchangeSimulator {
             fill_count: 0,
             order_log: Vec::new(),
             fill_log: Vec::new(),
+            reward_meter: None,
         }
     }
 
@@ -733,6 +738,26 @@ impl OrderBookExchangeSimulator {
             .min()
     }
 
+    /// The first [`Self::next_work_timestamp`] past `after`. Work at or before
+    /// it can stay queued, and must not hide what comes next.
+    pub(crate) fn next_work_after(&self, after: Timestamp) -> Option<Timestamp> {
+        let events = self
+            .events
+            .iter()
+            .map(|queued| self.response_arrival(queued.event.timestamp()));
+        let submissions = self.pending_submissions.iter().map(|p| p.visible_timestamp);
+        let cancels = self.pending_cancels.iter().map(|p| p.visible_timestamp);
+        let replaces = self.pending_replaces.iter().map(|p| p.visible_timestamp);
+        let order_events = self.pending_order_events.iter().map(|p| p.visible_timestamp);
+        events
+            .chain(submissions)
+            .chain(cancels)
+            .chain(replaces)
+            .chain(order_events)
+            .filter(|&timestamp| timestamp > after)
+            .min()
+    }
+
     /// Earliest pending request or event timestamp, or `Some(0)` if events are queued.
     pub fn next_event_timestamp(&self) -> Option<Timestamp> {
         if !self.events.is_empty() {
@@ -772,6 +797,15 @@ impl OrderBookExchangeSimulator {
     }
 
     pub fn advance_to(&mut self, timestamp: Timestamp) {
+        while let Some(at) = self.next_reward_sample(timestamp) {
+            self.run_due_actions(at);
+            self.sample_rewards();
+        }
+        self.run_due_actions(timestamp);
+        self.invalidate_if_pendle_expired(timestamp);
+    }
+
+    fn run_due_actions(&mut self, timestamp: Timestamp) {
         while let Some((due, _)) = self.next_due_action(timestamp) {
             match due {
                 DueAction::Submission(submit_index) => {
@@ -792,7 +826,6 @@ impl OrderBookExchangeSimulator {
                 }
             }
         }
-        self.invalidate_if_pendle_expired(timestamp);
     }
 
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
