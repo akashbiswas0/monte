@@ -35,7 +35,7 @@ Venue-neutral steps: [Running Live Strategies](../../operations/live-strategies.
 - Each order carries a client order ID the adapter assigns before sending: the tag `MNTE`, the nonce channel, and a counter. Cancels name the order by it, so an order can be cancelled before its answer.
 - The venue matches an order on arrival and answers with `placeOrderAccepted`: how much filled and how much rests. An IOC's answer always rests nothing. The answer carries no fees or fill prices.
 - The venue has a `replaceOrder`, but it always rests a GTC order and loses queue priority (the order moves to the back of the FIFO fill queue at that price), so the adapter sends no modify.
-- A refusal is a JSON-RPC error, and its code decides the reason: 40, 55 (outside the collar) and 176 `InvalidPrice`; 42 and 43 `InvalidSize`; 59 `PostOnlyWouldCross`; 65 `NoFreeSlot`; -20001 `RateLimited`; codes that mean nothing was submitted (-10006, -10007, -10008, -10009, -20015, -11018, -11030, -11031, -11049, -11195, 227) `NotSent`; malformed or impossible orders (32, 33, 34, 38, 45, 46, 47, 49, 50, -32602, -10013, -10015, -10022) `InvalidOrder`; anything else, margin and nonce refusals included, `VenueError`.
+- A refusal is a JSON-RPC error, and its code decides the reason: 40, 55 (outside the collar) and 176 `InvalidPrice`; 42 and 43 `InvalidSize`; 59 `PostOnlyWouldCross`; 65 `NoFreeSlot`; -20001 `RateLimited`; codes that mean nothing was submitted (-10006, -10007, -10008, -10009, -20015, -11018, -11030, -11031, -11049, -11195, 227) `NotSent`; malformed or impossible orders (32, 33, 34, 38, 45, 46, 47, 49, 50, -32602, -10013, -10015, -10022, -10023) `InvalidOrder`; anything else, margin and nonce refusals included, `VenueError`.
 
 ## Fills and Fees
 
