@@ -152,6 +152,47 @@ fn feed_trade(
 }
 
 #[test]
+fn live_sim_quotes_at_the_constant_edge_signal() {
+    let _clock = SimulatedClock::install(BASE_NS);
+    let mut config: serde_json::Value =
+        serde_json::from_str(lighter_runtime_config_json()).unwrap();
+    let strategy = &mut config["strategy"];
+    strategy["signals"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "Constant:edge", "type": "Constant", "value": 5.0
+        }));
+    strategy["actors"][0]["baseline_edge_bps"] = serde_json::json!("Constant:edge");
+    let mut runtime = build_sim_runtime(
+        &config.to_string(),
+        Some(r#"{ "default_alo_submit_latency_ms": 10, "default_non_alo_submit_latency_ms": 10, "default_cancel_latency_ms": 10 }"#),
+    );
+    feed_snapshot(
+        &mut runtime,
+        "LIGHTER.ETHUSDCP",
+        BASE_NS,
+        BASE_NS,
+        1999.5,
+        2000.5,
+    );
+    let prices: Vec<_> = runtime
+        .runner
+        .engine
+        .order_manager
+        .orders()
+        .values()
+        .filter(|order| order.is_open())
+        .map(|order| order.price)
+        .collect();
+    assert_eq!(prices.len(), 2);
+    assert!(
+        prices.contains(&1999.0) && prices.contains(&2001.0),
+        "{prices:?}"
+    );
+}
+
+#[test]
 fn live_runtime_batches_actor_valuations_but_keeps_marks_eager() {
     let _clock = SimulatedClock::install(BASE_NS);
     let mut config: serde_json::Value =
@@ -1589,7 +1630,7 @@ fn kalshi_live_sim_parent_fill_before_amend_ack_leaves_no_phantom_order() {
 
 #[test]
 fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
-    // Valid risk_averse without exponent.
+    // Valid risk_averse without exponent, and no fills on book crosses.
     let _runtime = build_sim_runtime(
         lighter_runtime_config_json(),
         Some(
@@ -1598,7 +1639,8 @@ fn live_sim_config_accepts_level_queue_models_and_rejects_contradictions() {
                     "instrument": "LIGHTER.ETHUSDCP",
                     "alo_submit_latency_ms": 10, "non_alo_submit_latency_ms": 10,
                     "cancel_latency_ms": 10,
-                    "level_queue_model": {"type": "risk_averse"}
+                    "level_queue_model": {"type": "risk_averse"},
+                    "fill_on_book_cross": false
                 }]
             }"#,
         ),

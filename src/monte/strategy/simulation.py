@@ -33,6 +33,9 @@ class SimulatorConfig:
     # None keeps the simulator default, PowerQueue(). PendleFrontQueue() is for
     # PENDLELOB only.
     level_queue_model: LevelQueueModel | None = None
+    # Level venues only: whether a book message showing the other side at or
+    # through a resting order fills it before any trade reaches it.
+    fill_on_book_cross: bool = True
     # Lighter only: "premium" (default), "standard", or "plus". Sets the fee tier.
     account_type: Literal["premium", "standard", "plus"] | None = None
 
@@ -52,6 +55,9 @@ class SimulatorConfig:
                 f"RiskAverseQueue or PendleFrontQueue, not {self.level_queue_model!r}"
             )
 
+        if not isinstance(self.fill_on_book_cross, bool):
+            raise TypeError(f"{self.instrument}: fill_on_book_cross must be a bool")
+
     def to_dict(self) -> JsonObject:
         payload: JsonObject = {
             "instrument": self.instrument,
@@ -59,6 +65,8 @@ class SimulatorConfig:
         }
         if self.level_queue_model is not None:
             payload["level_queue_model"] = self.level_queue_model.to_dict()
+        if not self.fill_on_book_cross:
+            payload["fill_on_book_cross"] = False
         if self.order_entry_mode is not None:
             payload["order_entry_mode"] = self.order_entry_mode
         if self.account_type is not None:
@@ -301,6 +309,18 @@ class StrategySimulationBatch:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Add ``maker_rewards_quote`` to the summary: what Pendle would pay the
+    #: simulated ``PENDLELOB`` orders for resting near the market rate. Give one
+    #: instrument per market, with what the market pays all makers per day in
+    #: quote: ``{"PENDLELOB....": {"long_per_day": 14, "short_per_day": 7}}``.
+    #: Not part of ``pnl``.
+    maker_rewards: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    #: Rewards for holding a Pendle PT or YT on top of its yield, such as a MON
+    #: campaign: ``{"PENDLELOB.143.YT_...": [{"apr": 0.04, "end_ns": ...}]}``.
+    #: Reported as ``holder_rewards_quote``, outside ``pnl``.
+    holder_rewards: Mapping[str, Sequence[Mapping[str, int | float]]] = field(
+        default_factory=dict
+    )
     include_markouts: bool = False
     #: Replay with every strategy's ``drawdown_reduce`` and
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
@@ -329,6 +349,16 @@ class StrategySimulationBatch:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.maker_rewards:
+            payload["maker_rewards"] = {
+                instrument: dict(rewards)
+                for instrument, rewards in self.maker_rewards.items()
+            }
+        if self.holder_rewards:
+            payload["holder_rewards"] = {
+                instrument: [dict(reward) for reward in rewards]
+                for instrument, rewards in self.holder_rewards.items()
+            }
         if self.include_markouts:
             payload["include_markouts"] = True
         if self.ignore_drawdown_limits:
@@ -457,6 +487,18 @@ class StrategySimulation:
     #: ``yield_fee_rate`` of the interest for Pendle (default 0.05).
     include_yield: bool = False
     yield_fee_rate: float | None = None
+    #: Add ``maker_rewards_quote`` to the summary: what Pendle would pay the
+    #: simulated ``PENDLELOB`` orders for resting near the market rate. Give one
+    #: instrument per market, with what the market pays all makers per day in
+    #: quote: ``{"PENDLELOB....": {"long_per_day": 14, "short_per_day": 7}}``.
+    #: Not part of ``pnl``.
+    maker_rewards: Mapping[str, Mapping[str, float]] = field(default_factory=dict)
+    #: Rewards for holding a Pendle PT or YT on top of its yield, such as a MON
+    #: campaign: ``{"PENDLELOB.143.YT_...": [{"apr": 0.04, "end_ns": ...}]}``.
+    #: Reported as ``holder_rewards_quote``, outside ``pnl``.
+    holder_rewards: Mapping[str, Sequence[Mapping[str, int | float]]] = field(
+        default_factory=dict
+    )
     include_markouts: bool = False
     #: Replay with every strategy's ``drawdown_reduce`` and
     #: ``drawdown_shutdown`` off, to compare strategies over the whole window.
@@ -486,6 +528,16 @@ class StrategySimulation:
             payload["include_yield"] = True
             if self.yield_fee_rate is not None:
                 payload["yield_fee_rate"] = self.yield_fee_rate
+        if self.maker_rewards:
+            payload["maker_rewards"] = {
+                instrument: dict(rewards)
+                for instrument, rewards in self.maker_rewards.items()
+            }
+        if self.holder_rewards:
+            payload["holder_rewards"] = {
+                instrument: [dict(reward) for reward in rewards]
+                for instrument, rewards in self.holder_rewards.items()
+            }
         if self.include_markouts:
             payload["include_markouts"] = True
         if self.ignore_drawdown_limits:

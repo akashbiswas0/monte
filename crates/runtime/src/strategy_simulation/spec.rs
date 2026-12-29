@@ -1,4 +1,6 @@
 use super::gas::{Gas, GasSpec, resolve_gas};
+use super::holder_rewards::HolderRewardSpecs;
+use super::maker_rewards::{MakerRewards, MakerRewardsSpec};
 use super::settlement::{DEFAULT_YIELD_FEE_RATE, Schedule, add_funding, add_yield};
 use monte_config::{StrategyConfig, ValidationRegistry};
 use monte_core::fees::{MAX_FEE_BPS, valid_fee_bps};
@@ -19,7 +21,7 @@ use monte_strategy::OrderSizeRules;
 use monte_venues::fees::{
     LIGHTER_PLUS_FEE_BPS, LIGHTER_PREMIUM_FEE_BPS, LIGHTER_STANDARD_FEE_BPS, default_fee_bps,
 };
-use monte_venues::hyperliquid;
+use monte_venues::{aftermath_perps, hellotrade, hyperliquid};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::de;
 use serde::{Deserialize, Deserializer};
@@ -43,6 +45,12 @@ struct RawSimulationSpec {
     /// The share of `YT` interest Pendle keeps, as a fraction.
     #[serde(default)]
     yield_fee_rate: Option<f64>,
+    /// What Pendle pays the makers of the `PENDLELOB` market of each instrument.
+    #[serde(default)]
+    maker_rewards: BTreeMap<InstrumentId, MakerRewardsSpec>,
+    /// Rewards for holding a Pendle `PT` or `YT` on top of its yield.
+    #[serde(default)]
+    holder_rewards: HolderRewardSpecs,
     #[serde(default)]
     include_markouts: bool,
     /// Replay every case with its drawdown limits off.
@@ -111,7 +119,10 @@ struct RawSimulationCaseSpec {
 pub(crate) struct SimulationSpec {
     pub(crate) include_funding: bool,
     pub(crate) include_yield: bool,
+    pub(crate) holder_rewards: HolderRewardSpecs,
     pub(crate) settlements: Schedule,
+    /// `None` unless the spec lists `maker_rewards`.
+    pub(crate) maker_rewards: Option<MakerRewards>,
     pub(crate) include_markouts: bool,
     pub(crate) ignore_drawdown_limits: bool,
     pub(crate) strategy_cases: Vec<SimulationStrategyCaseSpec>,
@@ -189,7 +200,9 @@ impl SimulationSpec {
         let mut spec = Self {
             include_funding: raw.include_funding,
             include_yield: raw.include_yield,
+            holder_rewards: raw.holder_rewards,
             settlements: Schedule::new(),
+            maker_rewards: None,
             include_markouts: raw.include_markouts,
             ignore_drawdown_limits: raw.ignore_drawdown_limits,
             strategy_cases,
@@ -276,6 +289,9 @@ impl SimulationSpec {
                     .filter_map(|(id, &position)| (position != 0.0).then_some(id)),
             );
         }
+        if let Some(id) = (spec.holder_rewards.keys()).find(|id| !exposed.contains(id)) {
+            bail!("holder_rewards.{id} is neither simulated nor held at the start");
+        }
         let mut settlements = Schedule::new();
         if raw.include_funding {
             let root = raw
@@ -300,6 +316,17 @@ impl SimulationSpec {
                 raw.yield_fee_rate.unwrap_or(DEFAULT_YIELD_FEE_RATE),
             )?;
         }
+        let maker_rewards = (!raw.maker_rewards.is_empty())
+            .then(|| {
+                MakerRewards::load(
+                    &spec.market_data_root,
+                    &raw.maker_rewards,
+                    &simulated,
+                    spec.start_ns,
+                    spec.end_ns,
+                )
+            })
+            .transpose()?;
         let gas = resolve_gas(&simulated, &raw.gas, |instrument| {
             recorded_base_asset(&spec.market_data_root, instrument.as_str())
                 .with_context(|| format!("failed to read {instrument}'s recorded base asset"))
@@ -308,6 +335,7 @@ impl SimulationSpec {
             order_rules,
             gas,
             settlements,
+            maker_rewards,
             ..spec
         })
     }
@@ -985,6 +1013,9 @@ struct RawSimulatorSpec {
     /// See `OrderBookExchangeSimulatorConfig::level_queue_model`.
     #[serde(default)]
     level_queue_model: LevelQueueModelSpec,
+    /// See `OrderBookExchangeSimulatorConfig::fill_on_book_cross`.
+    #[serde(default)]
+    fill_on_book_cross: Option<bool>,
     /// Lighter only: `"premium"` (default), `"standard"`, or `"plus"`.
     #[serde(default)]
     account_type: Option<AccountTypeSpec>,
@@ -1003,7 +1034,8 @@ impl TryFrom<RawSimulatorSpec> for SimulatorSpec {
         Ok(Self {
             instrument: raw.instrument,
             timing: OrderBookExchangeSimulatorConfig::with_latency_model(latency_model)
-                .with_level_queue_model(raw.level_queue_model.0),
+                .with_level_queue_model(raw.level_queue_model.0)
+                .with_fill_on_book_cross(raw.fill_on_book_cross.unwrap_or(true)),
             account_type: raw.account_type,
             order_entry_mode: raw.order_entry_mode,
             latency_trace: latency_trace.map(Arc::new),
@@ -1148,6 +1180,15 @@ pub(crate) fn validate_order_size_inputs(
     Ok(())
 }
 
+/// The minimum order value of a venue whose recordings do not hold it.
+fn unrecorded_min_notional(instrument: &InstrumentId) -> Option<f64> {
+    match SourceExchange::from_instrument(instrument) {
+        SourceExchange::AftermathPerps => Some(aftermath_perps::MIN_ORDER_NOTIONAL),
+        SourceExchange::HelloTrade => Some(hellotrade::MIN_ORDER_NOTIONAL),
+        _ => hyperliquid::min_order_notional(instrument.as_str()),
+    }
+}
+
 /// Build an instrument's [`OrderSizeRules`] from explicit overrides and venue defaults.
 pub(crate) fn build_order_rules(
     instrument: &InstrumentId,
@@ -1157,7 +1198,7 @@ pub(crate) fn build_order_rules(
     OrderSizeRules {
         size_units: size_step.and_then(size_units_for_step),
         min_notional: min_notional
-            .or_else(|| hyperliquid::min_order_notional(instrument.as_str()))
+            .or_else(|| unrecorded_min_notional(instrument))
             .unwrap_or(0.0),
         min_quantity: 0.0,
     }
@@ -1167,6 +1208,22 @@ pub(crate) fn build_order_rules(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn a_book_cross_fills_orders_unless_the_spec_says_not_to() {
+        for (field, expected) in [
+            ("", true),
+            (r#", "fill_on_book_cross": true"#, true),
+            (r#", "fill_on_book_cross": false"#, false),
+        ] {
+            let spec: SimulatorSpec = serde_json::from_str(&format!(
+                r#"{{"instrument": "BYBIT.BTCUSDTP", "latency_model": {{"type": "constant_receive",
+                "alo_submit_ms": 0, "non_alo_submit_ms": 0, "cancel_ms": 0}}{field}}}"#
+            ))
+            .unwrap();
+            assert_eq!(spec.timing.fill_on_book_cross, expected);
+        }
+    }
 
     /// From text, as a config is read: a parsed `Value` hides numbers that
     /// `arbitrary_precision` keeps from reading as an f64.
@@ -1424,11 +1481,10 @@ mod tests {
         );
     }
 
-    /// Hyperliquid main-dex perps default to 10 USDC and HIP-4 outcomes to
-    /// 1 USDC, unless the spec overrides `min_order_notionals`.
+    /// Aftermath, HelloTrade and Hyperliquid recordings hold no minimum value.
     #[test]
-    fn hyperliquid_markets_take_the_live_minimum() {
-        let dir = test_dir("hyperliquid-order-rules");
+    fn markets_without_a_recorded_minimum_take_the_live_one() {
+        let dir = test_dir("unrecorded-minimums");
         std::fs::write(dir.join("strategy.json"), minimal_strategy_json()).unwrap();
         let spec = |instrument: &str, rules: &str| {
             let simulation_path = dir.join("simulation.json");
@@ -1453,6 +1509,8 @@ mod tests {
                 .unwrap()
                 .order_rules[&InstrumentId::from(instrument)]
         };
+        assert_eq!(spec("AFPERPS.SUIUSDCP", "").min_notional, 1.0);
+        assert_eq!(spec("HELLOTRADE.BTCUSDCP", "").min_notional, 5.0);
         assert_eq!(spec("HYPERLIQUID.BTCUSDCP", "").min_notional, 10.0);
         assert_eq!(
             spec(
@@ -1808,6 +1866,7 @@ mod tests {
             "BYBIT.BTCUSDT",
             "BYBIT.BTCUSDTP",
             "COINBASE.BTCUSD",
+            "ARCUS.BTCUSDGP",
             "EDGEX.BTCUSDCP",
             "EXTENDED.BTCUSDCP",
             "EXTENDED.BTCUSDC",
@@ -2043,6 +2102,7 @@ mod tests {
             "OKX.BTCUSDTP",
             "BINANCE.BTCUSDT",
             "COINBASE.BTCUSD",
+            "ARCUS.BTCUSDGP",
             "EDGEX.BTCUSDCP",
             "EXTENDED.BTCUSDCP",
             "EXTENDED.BTCUSDC",

@@ -1,4 +1,4 @@
-use monte_core::{InstrumentId, SignalId};
+use monte_core::{InstrumentId, SignalId, Timestamp};
 use monte_execution::FillLiquidity;
 use monte_post_trade::{ActionRecord, FillRecord};
 use monte_signals::SignalSnapshot;
@@ -36,6 +36,12 @@ pub(crate) struct SimulationSummary {
     pub(crate) funding_quote: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) yield_quote: Option<f64>,
+    /// Pendle's maker rewards, in quote. Not part of `pnl`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) maker_rewards_quote: Option<f64>,
+    /// Rewards from the spec's `holder_rewards`, not part of `pnl`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) holder_rewards_quote: Option<f64>,
     /// Gas, in quote, of the instruments the spec's `gas` lists; with it,
     /// the PnL net of it. Neither is written when the spec lists none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,13 +51,37 @@ pub(crate) struct SimulationSummary {
     /// The strategy's feeds that went silent long enough to hold it.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) silent_feeds: BTreeMap<InstrumentId, SilentFeedStats>,
+    /// The feeds whose book the strategy needs and lost before the end of the
+    /// run, so it stopped trading early.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) missing_books: BTreeMap<InstrumentId, MissingBook>,
     pub(crate) instr_stats: BTreeMap<InstrumentId, InstrumentStats>,
+}
+
+/// A book still missing, or crossed, at the end of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct MissingBook {
+    /// When the strategy lost it.
+    pub(crate) open_since_ns: Timestamp,
+}
+
+pub(crate) fn missing_books(engine: &StrategyEngine) -> BTreeMap<InstrumentId, MissingBook> {
+    (engine.missing_books_since().into_iter())
+        .map(|(instrument, open_since_ns)| (instrument, MissingBook { open_since_ns }))
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct InstrumentStats {
     pub(crate) ending_position: f64,
     pub(crate) num_fills: usize,
+    /// On a level venue, the fills and volume from book messages crossing our
+    /// orders before any trade reached them. A trade can still print later
+    /// where the book leads its trades.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) num_book_cross_fills: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) book_cross_volume: Option<f64>,
     pub(crate) volume: f64,
     pub(crate) pass_volume: f64,
     pub(crate) aggr_volume: f64,
@@ -128,7 +158,6 @@ impl InstrumentStatsBuilder {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SimulationSummaryBuilder {
     stats: BTreeMap<InstrumentId, InstrumentStatsBuilder>,
-    instruments_by_internal_order_id: BTreeMap<String, InstrumentId>,
 }
 
 impl SimulationSummaryBuilder {
@@ -136,15 +165,10 @@ impl SimulationSummaryBuilder {
         let ending_positions = ending_positions(engine);
         Self {
             stats: initial_instrument_stats(engine, &ending_positions),
-            instruments_by_internal_order_id: BTreeMap::new(),
         }
     }
 
     pub(crate) fn record_action(&mut self, record: &ActionRecord) {
-        if let Some(internal_order_id) = record.internal_order_id.as_ref() {
-            self.instruments_by_internal_order_id
-                .insert(internal_order_id.to_string(), record.instrument.clone());
-        }
         let (submits, cancels) = record.action_type.submit_and_cancel_counts();
         if submits > 0 || cancels > 0 {
             let builder = self
@@ -165,16 +189,17 @@ impl SimulationSummaryBuilder {
         builder.observe_position(record.position_instr_after_fill);
     }
 
-    pub(crate) fn record_response(&mut self, response: &SimulationResponseRecord) -> Result<()> {
+    pub(crate) fn record_response(
+        &mut self,
+        response: &SimulationResponseRecord,
+        instrument: Option<&InstrumentId>,
+    ) -> Result<()> {
         let Some((internal_order_id, update)) = response_stats_update(response) else {
             return Ok(());
         };
-        let instrument = self
-            .instruments_by_internal_order_id
-            .get(internal_order_id)
-            .with_context(|| {
-                format!("response for unknown internal order ID {internal_order_id}")
-            })?;
+        let instrument = instrument.with_context(|| {
+            format!("response for unknown internal order ID {internal_order_id}")
+        })?;
         let builder = self
             .stats
             .entry(instrument.clone())
@@ -223,6 +248,8 @@ fn finish_summary(
             InstrumentStats {
                 ending_position,
                 num_fills: builder.num_fills,
+                num_book_cross_fills: None,
+                book_cross_volume: None,
                 volume: builder.volume,
                 pass_volume: builder.pass_volume,
                 aggr_volume: builder.aggr_volume,
@@ -250,9 +277,12 @@ fn finish_summary(
         closed_usd: pnl - ending_mark_value,
         funding_quote: None,
         yield_quote: None,
+        maker_rewards_quote: None,
+        holder_rewards_quote: None,
         gas_quote: None,
         pnl_after_gas: None,
         silent_feeds: BTreeMap::new(),
+        missing_books: BTreeMap::new(),
         instr_stats,
     })
 }
@@ -281,7 +311,9 @@ fn response_stats_update(response: &SimulationResponseRecord) -> Option<(&str, S
         } => Some((internal_order_id.as_str(), |builder| {
             builder.num_cancel_rejects += 1;
         })),
-        SimulationResponseRecord::Expired { .. } | SimulationResponseRecord::Fill(_) => None,
+        SimulationResponseRecord::Expired { .. }
+        | SimulationResponseRecord::Fill(_)
+        | SimulationResponseRecord::FillReversed { .. } => None,
     }
 }
 

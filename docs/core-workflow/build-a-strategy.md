@@ -254,6 +254,14 @@ Interest on Pendle Yield Tokens (`YT`) and redemption at maturity are off by
 default. Set `include_yield=True` to count them; see
 [Yield and maturity](../venues/market-data/pendle.md#yield-and-maturity).
 
+Some markets also pay a reward, such as MON, to whoever holds their `YT`. Give
+its rate in `holder_rewards` to see what a strategy would have earned; see
+[Rewards for holding PT or YT](../venues/market-data/pendle.md#rewards-for-holding-pt-or-yt).
+
+Pendle also pays makers for resting limit orders near the market rate. Set
+`maker_rewards` to see what the simulated orders would have earned, beside the
+PnL; see [Maker rewards](../venues/market-data/pendle-lob.md#maker-rewards).
+
 ### Funding in perpetual simulations
 
 Funding is off by default. Set `include_funding=True` on a
@@ -320,9 +328,9 @@ every run. To stage funding alongside book quality checks, use
 Fill markouts are off by default so existing configs and run times stay
 unchanged. Set `include_markouts=True` on `StrategySimulation` or
 `StrategySimulationBatch` to score every fill against the Strategy's PnL mark
-at `0`, `1`, `2`, `4`, `8`, and `16` seconds after fill receipt. The PnL mark
-is `pnl_mark_signal`, or when unset, each traded instrument's own `Microprice`
-with `exclude_own_orders: true`:
+at `0`, `1`, `2`, `4`, `8`, `16`, `32`, `64`, `128`, and `256` seconds after
+fill receipt. The PnL mark is `pnl_mark_signal`, or when unset, each traded
+instrument's own `Microprice` with `exclude_own_orders: true`:
 
 ```python
 simulation = StrategySimulation(
@@ -344,6 +352,12 @@ fees), `fee_quote` (covering only the fills scored at that horizon), and
 omitted when `num_fills == 0`). Both `max_drawdown` and `markouts` are before
 gas, like `pnl` and unlike `pnl_after_gas`. Enabling `include_markouts` never
 changes strategy decisions, fills, or CSV outputs.
+
+A fill too close to the end of the simulation to reach a horizon is counted in
+that horizon's `num_unmarked` instead. For example, a fill 100 seconds before
+the end is scored through `64` seconds but not at `128` or `256`. Check
+`num_unmarked` before comparing horizons: in a short simulation, the long ones
+can cover far fewer fills than the short ones.
 
 `instr_stats.<instrument>.pnl_mark_signal` names the Signal the fills were
 marked to. When comparing Strategies by markout, check that it matches: a
@@ -391,6 +405,8 @@ Use `StrategySimulationBatch` to replay several Strategies over the same
 window. It reads market data and evaluates the union of all Signals once, then
 fans the signal context out to each case; each case has its own order manager
 and simulator copy, so cases do not take each other's simulated liquidity.
+Each case gets the same result as running it alone, even when the others read
+different feeds or clocks.
 
 ```python
 from monte.strategy import SimulationCase, StrategySimulationBatch
@@ -481,6 +497,9 @@ On venues that send price levels (L2), `level_queue_model` can also be varied
 as a scenario: for example `RiskAverseQueue()` alongside the default
 `PowerQueue()`. For Pendle limit orders, also compare
 `PendleFrontQueue()`, which joins ahead of the quantity shown at the same rate.
+When many fills come from the book crossing a quote before any trade reaches it
+(`num_book_cross_fills`), add a scenario with
+[`fill_on_book_cross=False`](../concepts/simulator-fill-model/level-venues.md#turning-book-cross-fills-off).
 
 The report prints each Strategy's PnL in the `base` scenario, its lowest and
 highest PnL across scenarios, whether the sign flips, how many scenarios it

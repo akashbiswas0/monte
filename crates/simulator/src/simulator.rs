@@ -1,5 +1,7 @@
 mod level_queue;
+pub(crate) mod level_queue_probe;
 mod level_venue;
+mod maker_rewards;
 mod pendle_amm;
 mod pendle_fee;
 mod pendle_lob;
@@ -36,6 +38,7 @@ use monte_feed::{
 };
 pub(crate) use level_queue::LevelQueuePosition;
 use level_queue::{LevelBook, LevelFeed, QueueModel};
+pub use maker_rewards::{QualifyingOrders, RewardRanges, RewardSample};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::Bound,
@@ -73,12 +76,24 @@ struct PendingReplace {
     post_only: bool,
 }
 
+/// Fills from book messages crossing resting orders of ours before any trade
+/// reached them. Where the book leads its trades, the trade behind the move can
+/// print later. The fill still counts here, so this is an upper bound on the
+/// fills no trade explains.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BookCrossFills {
+    pub count: usize,
+    pub quantity: f64,
+}
+
 #[derive(Clone, Debug)]
 struct QueuedOrderEvent {
     event: OrderEvent,
     /// Once the order leaves the venue, its terminal event carries the key
     /// needed to route requests until the strategy receives that event.
     terminal_post_only: Option<bool>,
+    /// A fill from a book message crossing the order before any trade reached it.
+    book_cross: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -225,8 +240,11 @@ pub struct OrderBookExchangeSimulator {
     retain_logs: bool,
     submitted_order_count: usize,
     fill_count: usize,
+    book_cross_fills: BookCrossFills,
     order_log: Vec<SimulatedOrderLogRecord>,
     fill_log: Vec<SimulatedFillLogRecord>,
+    /// Samples our orders for Pendle's maker rewards, when asked to.
+    reward_meter: Option<maker_rewards::RewardMeter>,
 }
 
 impl OrderBookExchangeSimulator {
@@ -294,8 +312,10 @@ impl OrderBookExchangeSimulator {
             retain_logs: true,
             submitted_order_count: 0,
             fill_count: 0,
+            book_cross_fills: BookCrossFills::default(),
             order_log: Vec::new(),
             fill_log: Vec::new(),
+            reward_meter: None,
         }
     }
 
@@ -357,12 +377,34 @@ impl OrderBookExchangeSimulator {
     /// strategy when a run ends.
     pub fn fill_count(&self) -> usize {
         let on_the_way = self
-            .events
-            .iter()
-            .chain(self.pending_order_events.iter().map(|pending| &pending.queued))
+            .undelivered_events()
             .filter(|queued| matches!(queued.event, OrderEvent::Filled { .. }))
             .count();
         self.fill_count - on_the_way
+    }
+
+    /// Events the strategy has yet to receive.
+    fn undelivered_events(&self) -> impl Iterator<Item = &QueuedOrderEvent> {
+        let pending = self.pending_order_events.iter();
+        self.events
+            .iter()
+            .chain(pending.map(|pending| &pending.queued))
+    }
+
+    /// The part of [`Self::fill_count`] that came from book messages crossing
+    /// our orders (see `fill_level_crosses`), or `None` on a venue without
+    /// price levels to cross them.
+    pub fn book_cross_fills(&self) -> Option<BookCrossFills> {
+        matches!(self.queue_model, QueueModel::Levels(_)).then(|| {
+            let mut fills = self.book_cross_fills;
+            for queued in self.undelivered_events().filter(|queued| queued.book_cross) {
+                if let OrderEvent::Filled { quantity, .. } = &queued.event {
+                    fills.count -= 1;
+                    fills.quantity -= quantity;
+                }
+            }
+            fills
+        })
     }
 
     pub fn submit_generic(
@@ -660,6 +702,7 @@ impl OrderBookExchangeSimulator {
         self.events.push_back(QueuedOrderEvent {
             event,
             terminal_post_only,
+            book_cross: false,
         });
     }
 
@@ -684,19 +727,22 @@ impl OrderBookExchangeSimulator {
         timestamp: Timestamp,
         event: OrderEvent,
         terminal_post_only: Option<bool>,
+        book_cross: bool,
     ) {
         let visible_timestamp = event.timestamp();
+        let queued = QueuedOrderEvent {
+            event,
+            terminal_post_only,
+            book_cross,
+        };
         if visible_timestamp <= timestamp {
-            self.emit(event, terminal_post_only);
+            self.events.push_back(queued);
         } else {
             let sequence = self.next_sequence();
             self.pending_order_events.push(PendingOrderEvent {
                 visible_timestamp,
                 sequence,
-                queued: QueuedOrderEvent {
-                    event,
-                    terminal_post_only,
-                },
+                queued,
             });
         }
     }
@@ -729,6 +775,26 @@ impl OrderBookExchangeSimulator {
             .iter()
             .map(|queued| self.response_arrival(queued.event.timestamp()))
             .chain(activation)
+            .min()
+    }
+
+    /// The first [`Self::next_work_timestamp`] past `after`. Work at or before
+    /// it can stay queued, and must not hide what comes next.
+    pub(crate) fn next_work_after(&self, after: Timestamp) -> Option<Timestamp> {
+        let events = self
+            .events
+            .iter()
+            .map(|queued| self.response_arrival(queued.event.timestamp()));
+        let submissions = self.pending_submissions.iter().map(|p| p.visible_timestamp);
+        let cancels = self.pending_cancels.iter().map(|p| p.visible_timestamp);
+        let replaces = self.pending_replaces.iter().map(|p| p.visible_timestamp);
+        let order_events = self.pending_order_events.iter().map(|p| p.visible_timestamp);
+        events
+            .chain(submissions)
+            .chain(cancels)
+            .chain(replaces)
+            .chain(order_events)
+            .filter(|&timestamp| timestamp > after)
             .min()
     }
 
@@ -771,6 +837,15 @@ impl OrderBookExchangeSimulator {
     }
 
     pub fn advance_to(&mut self, timestamp: Timestamp) {
+        while let Some(at) = self.next_reward_sample(timestamp) {
+            self.run_due_actions(at);
+            self.sample_rewards();
+        }
+        self.run_due_actions(timestamp);
+        self.invalidate_if_pendle_expired(timestamp);
+    }
+
+    fn run_due_actions(&mut self, timestamp: Timestamp) {
         while let Some((due, _)) = self.next_due_action(timestamp) {
             match due {
                 DueAction::Submission(submit_index) => {
@@ -791,7 +866,6 @@ impl OrderBookExchangeSimulator {
                 }
             }
         }
-        self.invalidate_if_pendle_expired(timestamp);
     }
 
     pub fn on_market_data_packet(&mut self, packet: &MarketDataPacket) {
@@ -1011,6 +1085,13 @@ impl OrderBookExchangeSimulator {
             // MultiLevelBookUpdate updates `level_book` in the same packet.
             return;
         }
+        if matches!(self.queue_model, QueueModel::Clmm) {
+            // The swap's curve follows in the same packet and holds exactly
+            // what traded past each order. Filling from the print as well
+            // counts it twice, and a dust print's rounded price can cross
+            // orders the pool never reached.
+            return;
+        }
         if let QueueModel::PendleLob(model) = &mut self.queue_model {
             model.observe_quantities(std::iter::once(update.size));
             let model = *model;
@@ -1043,7 +1124,7 @@ impl OrderBookExchangeSimulator {
             );
             return;
         }
-        if matches!(self.queue_model, QueueModel::Levels(_) | QueueModel::Clmm) {
+        if matches!(self.queue_model, QueueModel::Levels(_)) {
             let price = self.level_book.feed().matching_price(update.price);
             self.fill_level_trade(
                 update.timestamp,
@@ -1550,6 +1631,20 @@ impl OrderBookExchangeSimulator {
         quantity: f64,
         liquidity: FillLiquidity,
     ) -> f64 {
+        self.fill_order(timestamp, local_order_id, price, quantity, liquidity, false)
+    }
+
+    /// `book_cross` marks a fill from a book message rather than a trade, to
+    /// count it apart.
+    fn fill_order(
+        &mut self,
+        timestamp: Timestamp,
+        local_order_id: &InternalOrderId,
+        price: f64,
+        quantity: f64,
+        liquidity: FillLiquidity,
+        book_cross: bool,
+    ) -> f64 {
         if quantity <= QTY_EPSILON {
             return 0.0;
         }
@@ -1612,6 +1707,10 @@ impl OrderBookExchangeSimulator {
         let price = self.settled_price(liquidity, side, price, fill_quantity);
         let fee_quote = self.fill_fee_quote(liquidity, side, price, fill_quantity, timestamp);
         self.fill_count += 1;
+        if book_cross {
+            self.book_cross_fills.count += 1;
+            self.book_cross_fills.quantity += fill_quantity;
+        }
         if self.retain_logs {
             self.order_log.push(SimulatedOrderLogRecord::filled(
                 timestamp,
@@ -1653,7 +1752,7 @@ impl OrderBookExchangeSimulator {
         } else {
             None
         };
-        self.emit_fill_or_expiry(timestamp, fill_event, terminal_post_only);
+        self.emit_fill_or_expiry(timestamp, fill_event, terminal_post_only, book_cross);
         fill_quantity
     }
 
@@ -1995,7 +2094,7 @@ impl OrderBookExchangeSimulator {
             internal_order_id: local_order_id.clone(),
             transaction_hash: None,
         };
-        self.emit_fill_or_expiry(timestamp, event, Some(order.post_only));
+        self.emit_fill_or_expiry(timestamp, event, Some(order.post_only), false);
     }
 
     fn next_crossed_real_order(

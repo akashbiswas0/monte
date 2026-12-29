@@ -80,9 +80,9 @@ running. The strategy waits for both.
 | Condition | Applies to | What went wrong | What clears this condition |
 | --- | --- | --- | --- |
 | [Not yet seeded](#not-yet-seeded) | Live and replay | No starting book, or the recorder signaled that it lost the book | A nonempty venue or book snapshot, or 30 level updates on supported venues |
-| [Stale](#stale) | Late data: live only. [Silence](#silent-feeds): live and replay | Data arrives over 30 s old, or the silence timer expires (30 s off-chain, 90 s on-chain) | A qualifying update less than 2 s old. Aster, Bullet, Gum and Kalshi book feeds require a book update |
+| [Stale](#stale) | Late data: live only. [Silence](#silent-feeds): live and replay | Data arrives over 30 s old, or the silence timer expires (30 s off-chain, 90 s on-chain) | A qualifying update less than 2 s old. Arcus, Aster, Bullet, Gum and Kalshi book feeds require a book update |
 | [Crossed](#crossed) | Live and replay | The best bid exceeds the best ask | An update removes the crossing |
-| [Gapped](#gapped) | Live only | The recorder's message sequence skips a number | At least 10 s **and** a qualifying book update. Aster, Bullet, Gum and Kalshi require a nonempty full book. Scalar-only feeds need only the timer |
+| [Gapped](#gapped) | Live only | The recorder's message sequence skips a number | At least 10 s **and** a qualifying book update. Arcus, Aster, Bullet, Gum and Kalshi require a nonempty full book. Scalar-only feeds need only the timer |
 
 The live checks also run in shadow live. The runtime continues to process
 updates during a hold so the book can catch up.
@@ -109,7 +109,7 @@ A book feed can seed in two ways.
   Coinbase, OKX, Lighter, and Bybit. The first four send a venue snapshot
   only on subscription. Older Bybit recordings lack the periodic book
   snapshots introduced on 2026-10-29.
-  - Aster, Bullet, Gum, Kalshi, and other venues where
+  - Arcus, Aster, Bullet, Gum, Kalshi, and other venues where
     `SourceExchange::feed_waits_for_a_snapshot` is true wait for a full
     book even if many levels have changed.
   - A level update gives the quantity at one price. Counting updates
@@ -128,19 +128,20 @@ A feed can lose its starting book.
 - An accepted venue or book snapshot with no levels on either side
   leaves a required book unseeded. A one-sided book is enough to seed.
 - Recorders including Aster, Binance diff-depth, CDC, Gate OBU, Kalshi,
-  KuCoin OBU, and Polymarket use empty books to signal that they lost
-  track of the book. They withhold level updates for the affected market
+  Kraken, KuCoin OBU, and Polymarket use empty books to signal that they
+  lost track of the book. They withhold level updates for the affected market
   until they restore it.
-- The Kraken recorder sends no such marker. When a book message fails its
-  checksum it publishes that pair's trades alone until the snapshot its
-  resubscribe brings replaces the book, so a seeded feed stays seeded and
-  holds a stale book for that gap. Three mismatches with no verified update
-  between them end the recorder, so the feed goes stale after the silence
-  timeout rather than unseeding immediately.
 
 Replay holds a strategy the same way, seeding from the newest archived book
 snapshot at or before the start. A run whose feed never seeds fails rather
-than reporting a flat result.
+than reporting a flat result. A run that loses a book after trading, even
+until the window ends, reports the result up to then with its orders
+cancelled. Its `summary.json` lists each needed feed whose book was still
+missing or [crossed](#crossed) at the end under `missing_books`, with when the
+book was lost as `open_since_ns`. Check for it before comparing runs: a
+24-hour run that lost its book after one minute has one minute of trading. The
+field is omitted when there were none, and a book lost and recovered during the
+run is not listed.
 
 ### Stale
 
@@ -180,7 +181,7 @@ Recovery:
   soon as one is under 30: a recorder working through a backlog crosses 30
   seconds on its way down, and quoting then would price against data still
   most of 30 seconds behind.
-- On Aster, Bullet, Gum and Kalshi book feeds, a late trade can make the feed stale.
+- On Arcus, Aster, Bullet, Gum and Kalshi book feeds, a late trade can make the feed stale.
   Only a fresh book update can clear that hold. A
   [scalar-only feed](../signals/external-scalar.md#behavior-and-validity)
   on the same instrument ID can recover on a fresh scalar update.
@@ -217,13 +218,13 @@ coming; the silent-feed tests replay both.
   of the last venue book update it applied. Within a publisher session,
   off-chain packets with a repeated or older timestamp cannot reset
   silence or refresh feed age.
-- **Aster, Bullet, Gum and Kalshi book feeds** track depth independently of trades.
+- **Arcus, Aster, Bullet, Gum and Kalshi book feeds** track depth independently of trades.
   The first envelope starts the timer. After that, only a book update with a newer
   timestamp resets it. Trades, scalar updates and empty envelopes cannot extend the
   deadline or advance the book timestamp. A scalar-only subscription on
   any of these venues follows the default rule.
 - On these book feeds, the first depth packet in a session and any
-  recorder book snapshot (on Bullet, any book snapshot) with a newer timestamp start the timer from the depth receipt time,
+  recorder book snapshot (on Arcus and Bullet, any book snapshot) with a newer timestamp start the timer from the depth receipt time,
   capped at the current time. This applies both on joining and after a
   gap. For example, if a minute image arrives with 29-second-old depth,
   only one second remains under the default 30-second limit.
@@ -404,7 +405,7 @@ Recovery:
 
 For example, suppose message 42 removed the last order at $99. Message
 43 updates $101. Even if message 44 updates $102, the local book still
-shows an order at $99 that no longer exists. On Aster, Bullet, Gum and Kalshi the
+shows an order at $99 that no longer exists. On Arcus, Aster, Bullet, Gum and Kalshi the
 strategy waits for a full replacement book. On venues that accept a
 later delta, the error can survive the hold undetected if the book stays
 fresh and uncrossed.

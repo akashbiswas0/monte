@@ -9,6 +9,7 @@ across the transition. Read [Recording](../architecture/recording.md) first.
 - [Validation on recorded data](#validation-on-recorded-data)
 - [Profiling and delivery](#profiling-and-delivery)
 - [PR description](#pr-description)
+- [Where venue details go](#where-venue-details-go)
 - [Market data page standard](#market-data-page-standard)
 
 ## Source semantics and compatibility
@@ -80,11 +81,28 @@ across the transition. Read [Recording](../architecture/recording.md) first.
   applied update for that market.
   Verify that neither a subscription acknowledgement nor a delta can
   reseed the book while waiting for a required venue snapshot.
-- For a truncated snapshot, track the range known to be complete on each
-  side. An isolated update beyond that range leaves intervening levels
-  unknown. Exclude sparse tails from published depth, including buffered
-  updates and periodic images. Test a depth walk past the boundary and
-  invalidate the book if a side runs out of known levels.
+- Venues often cap a snapshot at the best few hundred or thousand levels per
+  side. **It is fine to seed from one capped snapshot per connection** and let
+  updates fill in the rest, however far the price then moves. Orders are usually
+  added, canceled, or resized as the price gets close to them, so most missing
+  levels near the best bid and ask appear by themselves. The Binance and Based
+  recorders work this way.
+  - Example: a snapshot reaches down to 95 and the price falls from 100 to 94. A
+    bid placed at 93 before the snapshot stays missing until its size changes.
+    Accept that: do not clear the book or request a new snapshot only because
+    the price left the snapshot's range.
+  - Apply updates at every price, including beyond the snapshot. Dropping them
+    removes the levels this approach relies on.
+  - Still clear the book on the standard conditions.
+  - State the snapshot's depth on the venue page, and that levels far from the
+    price can be missing. This matters most to Signals that add up size over
+    many levels.
+  - Where independent snapshots exist, compare total size near the price as well
+    as the number of levels. Many missing levels can hold little size.
+  - The Aster recorder is stricter: it ignores updates outside the snapshot's
+    range, then clears the book and requests a new snapshot if a side runs out.
+    That is optional, and only suits a source that can send a new snapshot at
+    once. In a backfill it would discard mostly good data.
 - When trades have an independent sequence, keep archiving and publishing
   valid prints during startup and book recovery. Preserve deduplication
   across book resets and verify a trade cannot seed an invalid book.
@@ -449,7 +467,11 @@ clock samples. Exclude warm-up and check counter baselines at hour boundaries.
 - Add `docs/venues/market-data/<venue>.md` using the
   [Market data page standard](#market-data-page-standard) below.
   Link it from `docs/venues/market-data/README.md`, the venue table in `docs/README.md`,
-  and the sidebar in `apps/docs/.vitepress/config.mts`.
+  the [recorder table](../operations/recorder-setup/README.md#venues), and the
+  sidebar in `apps/docs/.vitepress/config.mts`. CI fails if the recorder table
+  has no row for the recorder or lists the wrong required fields. Follow
+  [Where venue details go](#where-venue-details-go) before editing any other
+  shared page.
 
 ### Tests and handoff
 
@@ -482,6 +504,33 @@ Include the following in the PR description.
   IDs. Show concrete native ID → instrument ID examples from the new venue
   for each supported product type. Include any fields or suffixes needed to
   distinguish markets that share a ticker.
+
+## Where venue details go
+
+Put what is true of one venue on that venue's page, and what is true of many
+venues on a shared page. A fact copied to several pages goes stale on some of
+them: the recorder entry shapes were once listed on two shared pages as well as
+the venue pages, and both shared lists were missing venues.
+
+| What you are documenting | Where it goes |
+| --- | --- |
+| Feed quirks, precision, limits, recorder entries, environment variables | The venue's market data page |
+| Order types, signing, fees, rejects, `runtime.json` fields | The venue's order entry page |
+| A rule or concept that applies to many venues | The shared page, without a paragraph per venue |
+| A venue that breaks the shared rule | A row in a small table beside that rule: the venue, a few words, and a link to its page |
+| A comparison across venues, such as simulator measurements | The shared page, since the comparison is the point |
+
+For example, a recorder that needs a restart to add a market gets **No** under
+*Hot-reloads* in the [recorder table](../operations/recorder-setup/README.md#venues).
+Its page explains how to restart it.
+
+- **Give each rule its own table.** One table of every venue's exceptions would
+  be too large to read.
+- **Don't write a count of venues**, such as "the 16 recorders that hot-reload".
+  It is wrong as soon as someone adds one.
+- **Don't add to older venue lists beyond a name and a link.** Some shared pages
+  still explain venues one by one. If a list must be complete, add the venue's
+  name, its category, and a link, and put the explanation on the venue's page.
 
 ## Market data page standard
 

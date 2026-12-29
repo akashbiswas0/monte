@@ -707,7 +707,7 @@ fn slipstream_dynamic_fee_reprices_book_when_updated() {
 }
 
 /// An order fills at its range's edge as soon as the pool enters the tick
-/// beyond it, from the book or a print, whatever limit it was snapped from. The
+/// beyond it, whatever limit it was snapped from, and never on the print. The
 /// simulator and the book must price the edge to the same bit: one rounding
 /// step apart, the order waits a tick.
 #[test]
@@ -786,9 +786,12 @@ fn assert_fills_at_edge(offset: f64, print: bool, inverted: bool, edge: i32, ris
         (0, 0)
     };
     let updates = book.apply(&swap_to(to, amount0, amount1), &ctx(1, 0)).unwrap();
-    // The trade comes first. Stop there to see that it fills by itself.
-    for update in updates.iter().take(if print { 1 } else { usize::MAX }) {
+    for update in &updates {
         sim.on_market_data_update(update);
+        if update.as_trade_update().is_some() {
+            let events = sim.poll_order_events();
+            assert!(events.is_empty(), "{label}: {events:?}");
+        }
     }
     sim.advance_to(1_000);
     let events = sim.poll_order_events();
@@ -796,4 +799,284 @@ fn assert_fills_at_edge(offset: f64, print: bool, inverted: bool, edge: i32, ris
         panic!("{label}: {events:?}");
     };
     assert_eq!(*price, edge_price, "{label}");
+}
+
+/// A redraw edits only the ticks an event touches. Check it against drawing
+/// the whole book again, over random swaps and liquidity and fee changes.
+#[test]
+fn redrawing_touched_ticks_matches_drawing_the_whole_book() {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = |bound: i64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % bound as u64) as i64
+    };
+    let mut best_levels_emptied = 0;
+    for case in 0..12 {
+        let fees = [
+            Fees::Univ4 { lp_fee: 500 },
+            Fees::Univ3 { fee: 3000 },
+            Fees::Slipstream { default_fee: 2168 },
+        ][case % 3];
+        let market = ClmmMarket {
+            fees,
+            inverted: case % 2 == 1,
+            ..mon_usdc()
+        };
+        // Half the cases have no liquidity but the positions added below, so
+        // removing one can empty the best level.
+        let base = if case < 6 { L } else { 0 };
+        let mut book = PoolBook::new(market.clone(), pool_at(TICK, base)).unwrap();
+        let mut positions: Vec<(i32, i32, i128)> = Vec::new();
+        for step in 0..150 {
+            let before = PoolBook::new(market.clone(), book.pool().clone()).unwrap();
+            let tick = book.pool().tick;
+            let change = match random(10) {
+                0..=5 => {
+                    let reach = [1, 3, 40, 700, 2500][random(5) as usize];
+                    let to = (tick as i64 + random(2 * reach + 1) - reach) as i32;
+                    // Swapping moves the active liquidity by the nets it crosses.
+                    let mut liquidity = book.pool().liquidity as i128;
+                    for (at, net) in &book.pool().net {
+                        if (tick + 1..=to).contains(at) {
+                            liquidity += net;
+                        } else if (to + 1..=tick).contains(at) {
+                            liquidity -= net;
+                        }
+                    }
+                    let (low, high) = (sqrt_price_x96_at_tick(to), sqrt_price_x96_at_tick(to + 1));
+                    // Include both edges: a price there empties one level.
+                    let part = random(5) as u32;
+                    PoolChange::Swap {
+                        fee_pips: None,
+                        amount0: 1_000,
+                        amount1: -1_000,
+                        sqrt_price_x96: &low + (high - &low) * part / 4u32,
+                        liquidity: liquidity as u128,
+                        tick: to,
+                    }
+                }
+                6..=8 if !positions.is_empty() && random(2) == 0 => {
+                    let at = random(positions.len() as i64) as usize;
+                    let (lower, upper, held) = positions[at];
+                    let removed = if random(3) == 0 { held / 2 } else { held };
+                    if removed == held {
+                        positions.swap_remove(at);
+                    } else {
+                        positions[at].2 -= removed;
+                    }
+                    PoolChange::Liquidity { lower, upper, delta: -removed }
+                }
+                6..=8 => {
+                    let lower = tick + random(1400) as i32 - 700;
+                    let upper = lower + 1 + random(300) as i32;
+                    let delta = (1 + random(1_000)) as i128 * 1_000_000_000_000_000;
+                    positions.push((lower, upper, delta));
+                    PoolChange::Liquidity { lower, upper, delta }
+                }
+                _ => PoolChange::ProtocolFee([0, 1 | (2 << 12), 1000][random(3) as usize]),
+            };
+            let updates = book.apply(&change, &ctx(step + 1, 0)).unwrap();
+            let after = PoolBook::new(market.clone(), book.pool().clone()).unwrap();
+            assert_eq!(book.bids, after.bids, "case {case} step {step} {change:?}");
+            assert_eq!(book.asks, after.asks, "case {case} step {step} {change:?}");
+            let attrs = BlockchainAttrs {
+                block_number: step + 1,
+                transaction_index: Some(0),
+                log_index: 0,
+                transaction_hash: Some(format!("0x{:064x}", step + 1)),
+            };
+            let at = (step + 1) * 1_000;
+            let mut expected = diff(Side::Buy, &before.bids, &after.bids, at, &attrs);
+            expected.extend(diff(Side::Sell, &before.asks, &after.asks, at, &attrs));
+            assert_eq!(level_changes(&updates), expected, "case {case} step {step} {change:?}");
+            if matches!(change, PoolChange::Liquidity { delta, .. } if delta < 0) {
+                let best_bid = before.bids.keys().next_back();
+                let best_ask = before.asks.keys().next();
+                if best_bid.is_some_and(|key| !after.bids.contains_key(key))
+                    || best_ask.is_some_and(|key| !after.asks.contains_key(key))
+                {
+                    best_levels_emptied += 1;
+                }
+            }
+        }
+    }
+    assert!(best_levels_emptied > 0, "no removal emptied a best level");
+}
+
+fn simulator_over(book: &PoolBook) -> OrderBookExchangeSimulator {
+    let snapshot = book.book_snapshot(1);
+    let fees = monte_venues::fees::default_fee_bps(snapshot.instrument.as_str()).unwrap();
+    let mut sim = OrderBookExchangeSimulator::new(
+        snapshot.instrument.clone(),
+        OrderBookExchangeSimulatorConfig::new(0, 0).with_fees(fees),
+    );
+    sim.on_book_snapshot(&snapshot);
+    sim
+}
+
+fn submit(
+    sim: &mut OrderBookExchangeSimulator,
+    timestamp: u64,
+    side: Side,
+    price: f64,
+    quantity: f64,
+    maker: bool,
+) {
+    sim.submit(SubmitOrderRequest {
+        timestamp,
+        internal_order_id: InternalOrderId::from(format!("order-{timestamp}")),
+        actor_id: ActorId::from("Quoter:q1"),
+        instrument: mon_usdc().instrument.into(),
+        side,
+        order_type: if maker {
+            OrderType::Limit
+        } else {
+            OrderType::Ioc
+        },
+        time_in_force: if maker {
+            TimeInForce::Gtc
+        } else {
+            TimeInForce::Ioc
+        },
+        price,
+        quantity,
+        post_only: maker,
+        reference_price: None,
+    })
+    .unwrap();
+    sim.advance_to(timestamp);
+}
+
+/// Quantity and notional filled since the last poll.
+fn filled(sim: &mut OrderBookExchangeSimulator) -> (f64, f64) {
+    sim.poll_order_events()
+        .iter()
+        .fold((0.0, 0.0), |(total, notional), event| match event {
+            OrderEvent::Filled {
+                price, quantity, ..
+            } => (total + quantity, notional + price * quantity),
+            _ => (total, notional),
+        })
+}
+
+/// A limit a hair inside `tick`'s lower boundary, seen from `side`:
+/// an order there fills once the pool trades past that boundary.
+fn limit_at(side: Side, tick: i32, inverted: bool) -> f64 {
+    let price = sqrt_price(&sqrt_price_x96_at_tick(tick)).powi(2) * 1e12;
+    let price = if inverted { 1.0 / price } else { price };
+    match side {
+        Side::Buy => price * (1.0 + 1e-9),
+        Side::Sell => price * (1.0 - 1e-9),
+    }
+}
+
+/// A pool at `tick` that names `currency0` the base, or `currency1`.
+fn pool_book(tick: i32, inverted: bool) -> PoolBook {
+    let mut market = mon_usdc();
+    market.inverted = inverted;
+    PoolBook::new(market, pool_at(tick, L)).unwrap()
+}
+
+/// A swap from `from` to `to`, with the amounts the pool would move.
+fn whole_swap(from: i32, to: i32) -> PoolChange {
+    let (low, high) = (price_in(from.min(to)), price_in(from.max(to)));
+    let base = amount0(L as f64, sqrt_price(&low), sqrt_price(&high));
+    let quote = L as f64 * (sqrt_price(&high) - sqrt_price(&low));
+    if to > from {
+        swap_to(to, base as i128, -(quote / 0.9995) as i128)
+    } else {
+        swap_to(to, -(base / 0.9995) as i128, quote as i128)
+    }
+}
+
+/// However large, a resting order fills for what the swap traded beyond its
+/// limit, not for the whole swap, nor for both.
+#[test]
+fn a_resting_order_fills_once_for_what_traded_past_it() {
+    for inverted in [false, true] {
+        for up in [true, false] {
+            let label = format!("inverted {inverted}, up {up}");
+            let (from, to) = if up {
+                (TICK - 2, TICK + 6)
+            } else {
+                (TICK + 1, TICK - 7)
+            };
+            let side = if up ^ inverted { Side::Sell } else { Side::Buy };
+            let mut book = pool_book(from, inverted);
+            let mut sim = simulator_over(&book);
+            submit(
+                &mut sim,
+                2,
+                side,
+                limit_at(side, TICK, inverted),
+                1e9,
+                true,
+            );
+            assert_eq!(filled(&mut sim), (0.0, 0.0), "{label}");
+            for update in book.apply(&whole_swap(from, to), &ctx(1, 0)).unwrap() {
+                sim.on_market_data_update(&update);
+            }
+            sim.advance_to(10_000);
+
+            // What the curve holds between the limit and where the swap ended.
+            let (edge, end) = (
+                sqrt_price(&sqrt_price_x96_at_tick(TICK)),
+                sqrt_price(&price_in(to)),
+            );
+            let past = if inverted {
+                L as f64 * (end - edge).abs() / 1e6
+            } else {
+                amount0(L as f64, edge.min(end), edge.max(end)) / 1e18
+            };
+            let (quantity, _) = filled(&mut sim);
+            // Bids count the 5 bps fee a seller pays in base.
+            let expected = if side == Side::Sell {
+                past / 0.9995
+            } else {
+                past
+            };
+            assert!(
+                (quantity / expected - 1.0).abs() < 1e-6,
+                "{label}: filled {quantity}, {expected} traded past the limit"
+            );
+        }
+    }
+}
+
+/// Amounts round to a raw unit, so a swap of about 30 raw USDC prints 3% off
+/// the pool. It must neither fill an order the pool did not reach nor hide
+/// the levels in between from the next IOC.
+#[test]
+fn a_dust_swaps_rounded_print_moves_nothing_else() {
+    let mut book = pool_book(TICK - 5, false);
+    let limit = limit_at(Side::Sell, TICK, false);
+    let mut sim = simulator_over(&book);
+    submit(&mut sim, 2, Side::Sell, limit, 100.0, true);
+    let bought = 3_000_000_000_000_000_i128;
+    let paid = (bought as f64 * sqrt_price(&price_in(TICK - 5)).powi(2)).ceil() as i128 + 1;
+    let updates = book
+        .apply(&swap_to(TICK - 5, bought, -paid), &ctx(1, 0))
+        .unwrap();
+    assert!(updates[0].as_trade_update().unwrap().price > limit);
+    for update in &updates {
+        sim.on_market_data_update(update);
+    }
+    sim.advance_to(10_000);
+    assert_eq!(filled(&mut sim), (0.0, 0.0));
+
+    // An IOC pays the same whether the simulator saw the dust pass or starts
+    // from the book after it.
+    let mut saw_it = simulator_over(&book);
+    for update in &updates {
+        saw_it.on_market_data_update(update);
+    }
+    let buy = |sim: &mut OrderBookExchangeSimulator| {
+        submit(sim, 20_000, Side::Buy, limit * 1.05, 1_000.0, false);
+        filled(sim)
+    };
+    let (got, expected) = (buy(&mut saw_it), buy(&mut simulator_over(&book)));
+    assert!((expected.0 - 1_000.0).abs() < 1e-9, "{expected:?}");
+    assert_eq!(got, expected);
 }
