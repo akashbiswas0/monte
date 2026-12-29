@@ -292,7 +292,7 @@ pub(crate) fn apply_fill(
         order.status,
         OrderStatus::PendingCancel | OrderStatus::PendingSubmitAndCancel
     );
-    order.fill_ids.insert(fill_id.to_owned());
+    order.fill_ids.insert(fill_id);
     order.filled_quantity += quantity;
     order.remaining_quantity = (order.remaining_quantity - quantity).max(0.0);
     order.fee_quote += fee_quote;
@@ -363,9 +363,50 @@ fn apply_fill_after_cancel(
             message: "fill after cancel exceeds the order's unfilled quantity".to_owned(),
         });
     }
-    order.fill_ids.insert(fill_id.to_owned());
+    order.fill_ids.insert(fill_id);
     order.filled_quantity += quantity;
     order.fee_quote += fee_quote;
+    order.updated_timestamp = timestamp;
+    Ok(true)
+}
+
+/// The venue cancelled a trade after reporting it. The fill comes off the
+/// order's totals once, however often the venue repeats the cancellation. Its
+/// ID stays known, so a repeat of the original fill cannot bring it back.
+pub(crate) fn apply_fill_reversed(
+    order: &mut LiveOrder,
+    timestamp: Timestamp,
+    fill_id: &str,
+    side: Side,
+    quantity: f64,
+    fee_quote: f64,
+) -> Result<bool, OrderManagerError> {
+    validate_positive_finite("quantity", quantity)?;
+    let invalid = |field: &'static str, message: &str| OrderManagerError::InvalidOrder {
+        field,
+        message: message.to_owned(),
+    };
+    if !order.fill_ids.contains(fill_id) {
+        return Err(invalid("fill_id", "reversed fill was never applied"));
+    }
+    if order.side != side {
+        return Err(invalid(
+            "side",
+            "reversed fill side does not match order side",
+        ));
+    }
+    if order.reversed_fill_ids.contains(fill_id) {
+        return Ok(false);
+    }
+    if quantity > order.filled_quantity + fill_slack(order.quantity) {
+        return Err(invalid(
+            "quantity",
+            "reversal exceeds the order's filled quantity",
+        ));
+    }
+    order.reversed_fill_ids.insert(fill_id);
+    order.filled_quantity = (order.filled_quantity - quantity).max(0.0);
+    order.fee_quote -= fee_quote;
     order.updated_timestamp = timestamp;
     Ok(true)
 }

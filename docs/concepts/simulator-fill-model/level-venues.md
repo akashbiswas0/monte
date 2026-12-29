@@ -16,6 +16,8 @@
   fills it,** at its own price, from only what those levels hold. A crossed
   book message fills nothing, and on Lighter neither does one crossing an
   order whose cancel or modify is already in flight.
+  [`fill_on_book_cross=False`](#turning-book-cross-fills-off) turns these
+  fills off.
 - **The book can lead its trades** on ATLAS, Coinbase, Extended, Gate,
   Hyperliquid spot and perpetuals, Kraken Futures, KuCoin futures, Polymarket
   and Upbit. If a delayed trade explains a drop within the venue's book
@@ -56,7 +58,7 @@ between images on spot and perpetual markets.
 | Kind | Venues | Each book message |
 | --- | --- | --- |
 | Images | Based (partial depth), Binance (20-level partial stream), HelloTrade, Hyperliquid, PENDLELOB (APY-keyed), QFEX, Upbit | Every level the venue shows |
-| Changes | ATLAS, Based (diff-depth stream), Binance (diff-depth stream), Bitget, Bullet, Bybit, CDC, Coinbase, Extended, Gate, Hyperliquid (spot and perpetual BBO), Kalshi, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Polymarket, Travix | The new quantity of each level that moved, after the whole book once on subscribe. Bullet also sends a full snapshot on the first change ≥ 8 s after the previous snapshot; Based, Binance, Bitget, Bullet, Bybit, CDC, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Polymarket, and Travix also write a recorder image every minute. |
+| Changes | Arcus, ATLAS, Based (diff-depth stream), Binance (diff-depth stream), Bitget, Bullet, Bybit, CDC, Coinbase, Extended, Gate, Hyperliquid (spot and perpetual BBO), Kalshi, Kraken, Kraken Futures, KuCoin, Lighter, OKX, Polymarket, Travix | The new quantity of each level that moved, after the whole book once on subscribe. Bullet also sends a full snapshot on the first change ≥ 8 s after the previous snapshot; Based, Binance, Bitget, Bullet, Bybit, CDC, Extended, Gate, Kalshi, Kraken, Kraken Futures, KuCoin, Polymarket, and Travix also write a recorder image every minute. |
 
 Binance's recorder has used the diff-depth stream since 2026-10-28; older
 recordings are images. The simulator reads a Binance feed as images until its
@@ -205,6 +207,40 @@ prints for it, since the venue had no order of ours to trade with.
 - **On PENDLELOB, nothing fills this way.** Pendle's contract never matches
   two makers. Their orders can rest crossed until a taker comes, and only its
   print fills one.
+
+### Turning book cross fills off
+
+These fills assume that the order on the other side would have traded with
+ours. Had it been post-only, the venue would have refused it. Public data does
+not say which orders are post-only, so check how much of a result depends on
+the assumption:
+
+- `instr_stats.<instrument>` in every summary reports `num_book_cross_fills`
+  and `book_cross_volume` beside `num_fills` and `volume`. They count fills made
+  before any trade reached the order. On venues whose
+  [book can lead its trades](#books-that-lead-their-trades), the trade behind
+  the move may print moments later, so they are an upper bound on the fills no
+  trade explains.
+- `fill_on_book_cross=False` turns the fills off. Orders then wait for a trade:
+
+```python
+from dataclasses import replace
+
+from monte.strategy import ConstantReceive, SimulatorConfig
+
+default = SimulatorConfig(
+    "BULLET.SOLUSDCP",
+    ConstantReceive(alo_submit_ms=50, non_alo_submit_ms=50, cancel_ms=50),
+)
+trades_only = replace(default, fill_on_book_cross=False)
+```
+
+Run both when the share is large. With the fills off, a result is optimistic
+where some of those orders would have traded: our order stays at a price the
+market has left, and only a trade can fill it. The switch applies to plain
+level books; on CLMM pools, resting range orders still fill from the pool's
+curve when a swap crosses them. For how far apart the two can be, see
+[Bullet](level-venue-measurements.md#bullet).
 
 ## Crossing and post-only
 

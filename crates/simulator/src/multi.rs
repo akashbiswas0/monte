@@ -1,6 +1,7 @@
 use crate::{
-    LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig, SimulatedFillLogRecord,
-    SimulatedOrderLogRecord, SimulatorClock, SimulatorTimeline, supports_venue_time,
+    BookCrossFills, LatencyTrace, OrderBookExchangeSimulator, OrderBookExchangeSimulatorConfig,
+    RewardRanges, RewardSample, SimulatedFillLogRecord, SimulatedOrderLogRecord, SimulatorClock,
+    SimulatorTimeline, supports_venue_time,
 };
 use monte_core::{InstrumentId, Timestamp};
 use monte_engine::{MarketDataPacket, SourceExchange};
@@ -109,6 +110,24 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         &self.gas
     }
 
+    /// Sample `instrument`'s orders at each of `ranges`, oldest first, to work
+    /// out Pendle's maker rewards.
+    pub fn with_reward_ranges(
+        mut self,
+        instrument: &InstrumentId,
+        ranges: Arc<[RewardRanges]>,
+    ) -> Result<Self, ExecutionError> {
+        self.simulator_for_mut(instrument)?.meter_rewards(ranges);
+        Ok(self)
+    }
+
+    /// `instrument`'s orders at each reward range reached so far.
+    pub fn reward_samples(&self, instrument: &InstrumentId) -> &[RewardSample] {
+        self.simulators
+            .get(instrument)
+            .map_or(&[], OrderBookExchangeSimulator::reward_samples)
+    }
+
     /// Charge each metered instrument for its requests in one `send_batch`,
     /// as its venue would split them into transactions. A batch of one
     /// instrument's requests, the usual case, is metered without a copy.
@@ -147,6 +166,14 @@ impl MultiInstrumentOrderBookExchangeSimulator {
         self.simulators
             .values()
             .filter_map(OrderBookExchangeSimulator::next_work_timestamp)
+            .min()
+    }
+
+    /// The first [`Self::next_work_timestamp`] past `after`.
+    pub fn next_work_after(&self, after: Timestamp) -> Option<Timestamp> {
+        self.simulators
+            .values()
+            .filter_map(|simulator| simulator.next_work_after(after))
             .min()
     }
 
@@ -302,6 +329,13 @@ impl MultiInstrumentOrderBookExchangeSimulator {
             .values()
             .map(OrderBookExchangeSimulator::fill_count)
             .sum()
+    }
+
+    /// `instrument`'s [`OrderBookExchangeSimulator::book_cross_fills`].
+    pub fn book_cross_fills(&self, instrument: &InstrumentId) -> Option<BookCrossFills> {
+        self.simulators
+            .get(instrument)
+            .and_then(OrderBookExchangeSimulator::book_cross_fills)
     }
 
     /// Check only emitted events. Scheduled actions become visible when
@@ -507,5 +541,56 @@ mod tests {
         };
         assert_eq!(fills(&batched_events[0]), 1);
         assert_eq!(fills(&batched_events[1]), 0);
+    }
+
+    #[test]
+    fn replay_batch_keeps_each_cases_fill_on_book_cross() {
+        let instrument = InstrumentId::from("BYBIT.BTCUSDTP");
+        let sim = |fill| {
+            let config = OrderBookExchangeSimulatorConfig::new(0, 0).with_fill_on_book_cross(fill);
+            MultiInstrumentOrderBookExchangeSimulator::new([(instrument.clone(), config)]).unwrap()
+        };
+        let image = |timestamp, bid, ask| {
+            MarketDataPacket::new(vec![MarketDataUpdate::book_snapshot(BookSnapshot::new(
+                timestamp,
+                instrument.clone(),
+                vec![FeedBookLevel::aggregate(bid, 50.0)],
+                vec![FeedBookLevel::aggregate(ask, 50.0)],
+            ))])
+        };
+        let mut batched = vec![sim(true), sim(false), sim(true)];
+        let replay = |sims: &mut Vec<_>, packet: &MarketDataPacket| {
+            MultiInstrumentOrderBookExchangeSimulator::replay_batch(sims, |s| s, None, packet);
+        };
+        replay(&mut batched, &image(10, 100.0, 101.0));
+        for sim in &mut batched {
+            sim.submit(SubmitOrderRequest {
+                timestamp: 20,
+                internal_order_id: InternalOrderId::from("bid"),
+                actor_id: ActorId::from("Actor:test"),
+                instrument: instrument.clone(),
+                side: Side::Buy,
+                order_type: OrderType::Limit,
+                time_in_force: TimeInForce::Gtc,
+                price: 100.0,
+                quantity: 5.0,
+                post_only: true,
+                reference_price: None,
+            })
+            .unwrap();
+        }
+        // The ask moves through our bid, with no trade printed.
+        replay(&mut batched, &image(30, 99.0, 99.5));
+        let fills: Vec<_> = batched
+            .iter_mut()
+            .map(|sim| {
+                sim.poll();
+                (
+                    sim.fill_count(),
+                    sim.book_cross_fills(&instrument).unwrap().count,
+                )
+            })
+            .collect();
+        assert_eq!(fills, [(1, 1), (0, 0), (1, 1)]);
     }
 }

@@ -63,6 +63,8 @@ impl QueueModel {
                     SourceExchange::Atlas => Matching::Sequence,
                     SourceExchange::Upbit => Matching::SnapshotInterval,
                     SourceExchange::Hyperliquid if book_lead_ns > 0 => Matching::Exact,
+                    // A trade and the update it causes share an engine time.
+                    SourceExchange::Arcus => Matching::Exact,
                     SourceExchange::Bullet => Matching::NetChanges,
                     _ => Matching::ReceiveTime,
                 },
@@ -173,6 +175,10 @@ impl QueueModel {
                 },
             )
             .map(Self::PendleLob),
+            // Measured 2026-12-28 on live wss://api.arcus.xyz/v1/ws: the book
+            // arrives first for 563 of 786 trades, by up to 20.5 ms. See
+            // level-venue-measurements.md.
+            SourceExchange::Arcus => levels(false, ARCUS_BOOK_LEAD_NS),
             // Aggregate trades may already be reflected in Aster depth.
             SourceExchange::Aster => None,
             // Measured 2026-12-26 on live wss://tradingapi.bullet.xyz/ws:
@@ -195,6 +201,10 @@ impl QueueModel {
 /// Hyperliquid sends a block's book image about a tenth of a millisecond
 /// before that block's trades, so 5 ms covers the lead with room to spare.
 const HYPERLIQUID_BOOK_LEAD_NS: Timestamp = 5 * NS_PER_MS;
+/// Arcus sends each event's trades and book change on separate channels, either
+/// one first. The book led by up to 20.5 ms (99 in 100 by under 11.3 ms) on
+/// 2026-12-28. They pair by engine time, so a wide window costs little.
+const ARCUS_BOOK_LEAD_NS: Timestamp = 50 * NS_PER_MS;
 /// Binance's `@bookTicker` and Bitget's `books1` show many trades first, 99 in
 /// 100 of them by under 7.5 ms on 2026-12-26.
 const BBO_BOOK_LEAD_NS: Timestamp = 10 * NS_PER_MS;
@@ -695,9 +705,12 @@ impl LevelBook {
             (self.feed.is_kraken_futures || nets_changes || (self.feed.is_kalshi && recorder))
                 && !self.recovering();
         self.awaiting_seed = [false; 2];
-        let mut shown = BTreeMap::new();
-        let deepest_bid = insert_side(self.feed, &mut shown, Side::Buy, &snapshot.bids);
-        let deepest_ask = insert_side(self.feed, &mut shown, Side::Sell, &snapshot.asks);
+        let mut levels = Vec::with_capacity(snapshot.bids.len() + snapshot.asks.len());
+        let deepest_bid = append_side(self.feed, &mut levels, Side::Buy, &snapshot.bids);
+        let deepest_ask = append_side(self.feed, &mut levels, Side::Sell, &snapshot.asks);
+        // Each side arrives sorted, so building the map at once skips a
+        // search per level. The last of two levels at one price wins.
+        let mut shown = BTreeMap::from_iter(levels);
         // An image reaches only so deep, so a price past its edge is out of
         // view rather than empty: that level keeps what it last showed, less
         // what trades took from it since, until an image reaches it again. A
@@ -1338,10 +1351,10 @@ impl LevelBook {
     }
 }
 
-/// Insert one side's levels; returns its deepest price.
-fn insert_side(
+/// Append one side's levels to `shown`; returns its deepest price.
+fn append_side(
     feed: LevelFeed,
-    quantities: &mut BTreeMap<LevelKey, f64>,
+    shown: &mut Vec<(LevelKey, f64)>,
     side: Side,
     levels: &[FeedBookLevel],
 ) -> Option<f64> {
@@ -1350,7 +1363,7 @@ fn insert_side(
         let price = feed.matching_price(level.price);
         let quantity = level.quantity();
         if quantity > QTY_EPSILON {
-            quantities.insert(LevelKey::new(side, price), quantity);
+            shown.push((LevelKey::new(side, price), quantity));
         }
         deepest = Some(match (side, deepest) {
             (_, None) => price,
@@ -1617,6 +1630,30 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         BookSnapshot::new(0, "HELLOTRADE.BTCUSDCP", levels(bids), levels(asks))
+    }
+
+    /// Building the book at once must not depend on levels arriving sorted or
+    /// naming each price once.
+    #[test]
+    fn an_image_can_list_levels_in_any_order_and_the_last_at_a_price_wins() {
+        let mut book = LevelBook::new(IMAGES);
+        book.apply_image(&image(
+            &[(98.0, 2.0), (100.0, 1.0), (99.0, 4.0), (100.0, 5.0)],
+            &[(103.0, 6.0), (101.0, 3.0), (103.0, 7.0)],
+        ));
+        let expected = [
+            (Side::Buy, 98.0, 2.0),
+            (Side::Buy, 99.0, 4.0),
+            (Side::Buy, 100.0, 5.0),
+            (Side::Sell, 101.0, 3.0),
+            (Side::Sell, 103.0, 7.0),
+        ]
+        .map(|(side, price, quantity)| (LevelKey::new(side, price), quantity));
+        assert_eq!(*book.quantities, BTreeMap::from(expected));
+        assert_eq!(
+            (book.deepest_bid, book.deepest_ask),
+            (Some(98.0), Some(103.0))
+        );
     }
 
     #[test]

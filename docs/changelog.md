@@ -6,6 +6,111 @@ Changes from before the first release, `v0.1.0`, are grouped by the day they mer
 
 ---
 
+## [v0.14.0](https://github.com/monad-xyz/monte/releases/tag/v0.14.0) (2026-12-28)
+
+### Strategy & Runtime
+
+#### Features
+- **Breaking: [live fills](operations/live-strategies.md#output-files)** are now written to `<session_id>-fills.csv`, and `<session_id>-responses.csv` no longer has `fill` rows. Update scripts to read the fills file if it exists, and otherwise the `fill` rows in the responses file. The columns are the same ([#1361](https://github.com/monad-xyz/monte/pull/1361)).
+- **[`baseline_edge_bps`](concepts/actors/README.md#edge-from-a-signal)** on a Quoter or Aggressor can now be a Signal, for example to quote wider when volatility rises. An invalid or negative value pulls the Quoter’s orders and stops new Aggressor orders. Nothing else limits the edge, so bound it with an `Expression` such as `clamp` ([#1315](https://github.com/monad-xyz/monte/pull/1315)).
+- **[Markouts](core-workflow/build-a-strategy.md#fill-markouts-in-simulations)** now also score fills after 32, 64, 128, and 256 seconds, in simulations and live. Update LiveViewer along with your strategies. In short simulations, check `num_unmarked` first, since fills near the end have no long markouts ([#1368](https://github.com/monad-xyz/monte/pull/1368)).
+
+#### Bug Fixes
+- **[Order minimums](concepts/actors/README.md#order-size-rules-and-minimums)** on HelloTrade (5 USDC), Aftermath (1 USD), and Crystal (set by each market) are now applied live. Previously, strategies kept sending orders the venue refused, which could stop them on Aftermath and Crystal. Simulations now apply the HelloTrade and Aftermath minimums too, so results with small orders can change ([#1336](https://github.com/monad-xyz/monte/pull/1336)).
+- **[Quoters in `modify` mode](concepts/order-management.md#modifies)** that set `order_reference_price` no longer resend a modify refused because its order is not live. Previously, they could repeat it until 50 rejects stopped the Strategy ([#1344](https://github.com/monad-xyz/monte/pull/1344)).
+
+### Signals
+
+#### Features
+- **[`PriceForNotional`](signals/price-for-notional.md), [`PriceForSize`](signals/price-for-size.md), and [`PriceForRestingQuantity`](signals/price-for-resting-quantity.md)** accept `exclude_own_orders`, so a Strategy valued with one of them does not chase its own quotes. It is off by default ([#1348](https://github.com/monad-xyz/monte/pull/1348)).
+
+#### Bug Fixes
+- **[`ClockSampler`](core-workflow/signal-sampling.md#samplers)** now samples a tick exactly at `start_ts`. Previously, back-to-back runs and jobs split by day lost the row where they meet. Without warmup, that first row can be blank or unreliable. Update remote checkouts along with the client ([#1356](https://github.com/monad-xyz/monte/pull/1356)).
+
+### Simulator
+
+#### Features
+- **[Fills from crossing books](concepts/simulator-fill-model/level-venues.md#turning-book-cross-fills-off)**, which happen when the book passes a resting order but no trade printed, are now counted in the summary as `num_book_cross_fills` and `book_cross_volume`. They can be most of a run’s fills. Set `fill_on_book_cross` to `false` to see how much a result depends on them. The default does not change ([#1346](https://github.com/monad-xyz/monte/pull/1346)).
+
+#### Bug Fixes
+- **[Batch simulations](concepts/execution-and-simulator-semantics.md#batch-and-multi-instrument-simulation)** now give each Strategy the same result as simulating it alone. Rerun old batches that mixed feeds or clocks, since their results may change. Some single runs with 0 ms latency change too ([#1334](https://github.com/monad-xyz/monte/pull/1334)).
+- **[On-chain book snapshots](reference/market-data-spec/onchain-engine.md#snapshots)** now appear in replay only once the recorder had received them. Previously, a run could start with blocks that had not arrived yet. Update the recorders to get the fix. Existing recordings replay as before, and new ones can have no book for the first moments of a run without warmup ([#1357](https://github.com/monad-xyz/monte/pull/1357)).
+- **[Runs that end in a recording gap](architecture/feed-validity.md)** now complete, and the summary lists the books still missing under `missing_books`. Previously, the whole result was rejected ([#1333](https://github.com/monad-xyz/monte/pull/1333)).
+
+#### Performance Improvements
+- **Batch simulations of Quoters** now skip idle cases when the cases use different valuations, separate bid and ask valuations, or `modify` mode. In benchmarks with 40 cases, run time fell by 8% to 49%. Batches that share one valuation barely change ([#1362](https://github.com/monad-xyz/monte/pull/1362)).
+
+### Venues
+
+#### Features
+- **[Hyperliquid](venues/order-entry/hyperliquid.md)** now warns at startup when the account is in Unified or Portfolio margin mode, where cancels and post-only orders are slower. Switch the account to Manual (Standard) mode ([#1360](https://github.com/monad-xyz/monte/pull/1360)).
+
+#### Bug Fixes
+- **[HelloTrade](venues/order-entry/hellotrade.md#fills-and-fees)** trades that the venue cancels after reporting them are now taken back out of position, cash, and fees. Previously, one such trade stopped the Strategy and left its position unmanaged. When adding up fills, subtract the `fill_reversed` rows in the responses file ([#1350](https://github.com/monad-xyz/monte/pull/1350)).
+
+### Tools
+
+#### Features
+- **[NATS authentication](operations/nats-server.md#authentication)** setup now includes every `monte-strategy-*` service by default, and `enforce` refuses to disconnect a running Strategy unless you pass `--force`. `prepare --rotate` is replaced by `--rotate-non-strategies` and `--rotate-strategies` ([#1347](https://github.com/monad-xyz/monte/pull/1347), [#1337](https://github.com/monad-xyz/monte/pull/1337)).
+
+#### Bug Fixes
+- **[LiveViewer](core-workflow/live-viewer/README.md#market-ladders)** now shows each level’s actual price in the expanded ladder, which was wrong for uneven pool books. A stopped Strategy no longer hides the fair value, and a late status no longer makes open orders look cancelled ([#1339](https://github.com/monad-xyz/monte/pull/1339)).
+
+### Narrow fixes
+- **[Historical sampling jobs](architecture/live-deployment-design.md#historical-jobs)** that are split by day now refuse `EndSampler`, which fired at the end of every day instead of once ([#1341](https://github.com/monad-xyz/monte/pull/1341)).
+- **[Signal viewer](core-workflow/signal-viewer.md)** can now open traces with more than about 41,000 packets, and shows enough decimals for very cheap markets ([#1340](https://github.com/monad-xyz/monte/pull/1340)).
+- **[Candle downloads](core-workflow/candle-replay.md)** now work for Hyperliquid markets listed in thousands, such as `kPEPE` ([#1342](https://github.com/monad-xyz/monte/pull/1342)).
+
+---
+
+## [v0.13.0](https://github.com/monad-xyz/monte/releases/tag/v0.13.0) (2026-12-27)
+
+### Strategy & Runtime
+
+#### Performance Improvements
+- **Live trading and single-strategy simulations** skip change notifications for Signals that no Actor or PnL mark reads. In a simulation benchmark with 300 extra `Expression` Signals, run time fell by 14%. Small strategies see little change, and live trading was not measured ([#1330](https://github.com/monad-xyz/monte/pull/1330)).
+
+### Signals
+
+#### Features
+- **[`RealizedApy`](signals/realized-apy.md)** is a new Signal for Pendle markets. It reports the annual yield a Pendle market’s underlying asset actually earned over a window you choose, to compare with the yield the market expects, from `ImpliedApy` ([#1322](https://github.com/monad-xyz/monte/pull/1322)).
+
+#### Performance Improvements
+- **Signals with a clock**, such as `EMA`, are no longer woken while their clock is idle. In signal sampling benchmarks with about 600 extra EMAs, run time fell by 30% to 32% ([#1319](https://github.com/monad-xyz/monte/pull/1319)).
+
+### Simulator
+
+#### Features
+- **[Pendle maker rewards](venues/market-data/pendle-lob.md#maker-rewards)** can now be estimated for simulated limit orders. Set `maker_rewards` to what Pendle pays each side of the market per day, and the summary adds `maker_rewards_quote`, separate from `pnl`. The market’s `PENDLE` pool must be recorded ([#1323](https://github.com/monad-xyz/monte/pull/1323)).
+- **[Rewards for holding Pendle `PT` or `YT`](venues/market-data/pendle.md#rewards-for-holding-pt-or-yt)** can now be estimated too. Set `holder_rewards` to the yearly rate per token, and the summary adds `holder_rewards_quote`, separate from `pnl` ([#1324](https://github.com/monad-xyz/monte/pull/1324)).
+- **[Queue position calibration](concepts/simulator-fill-model/level-venue-measurements.md#queue-position-calibration)** is a new tool that compares the simulator’s queue estimates with real queues on venues that publish every order, such as KURU2. Fill rules and defaults do not change ([#1176](https://github.com/monad-xyz/monte/pull/1176)).
+
+#### Bug Fixes
+- **[Uniswap v3](venues/market-data/univ3.md#simulation) and [v4](venues/market-data/univ4.md#simulation) resting orders** no longer fill twice from one swap, or at prices the pool never reached. Rerun old results, especially with large orders: in a 4-hour replay with 50,000 MON orders, passive volume had been overstated by 53% ([#1313](https://github.com/monad-xyz/monte/pull/1313)).
+
+#### Performance Improvements
+- **Simulations on venues that send full book snapshots** run faster. In benchmarks on Phoenix, Ondo, Extended, and Coinbase, run time fell by 4% to 13% ([#1335](https://github.com/monad-xyz/monte/pull/1335)).
+
+### Venues
+
+#### Features
+- **[Aster history](venues/market-data/cryptohftdata.md)** can now be downloaded free from CryptoHFTData, back to September 29, 2025, with `--exchange cryptohftdata`. Keep it in a separate archive from live recordings, and do not redistribute the data ([#1235](https://github.com/monad-xyz/monte/pull/1235)).
+- **[Bullet history](venues/market-data/bullet.md#backfill-bullet_backfill)** from December 14, 2026 can now be downloaded from Bullet’s free archive with `--exchange bullet`. Its receive times are the exchange’s time plus a fixed delay, so do not use them to measure latency ([#1295](https://github.com/monad-xyz/monte/pull/1295)).
+
+#### Bug Fixes
+- **[Corrupt off-chain recordings](operations/host-tuning.md#segment-compaction)**, such as a segment damaged by a full disk, are now renamed to `.avro.corrupt`, and the rows before the damage are kept. Previously, the segment was retried forever and never registered or uploaded. Delete the `.corrupt` file once you have looked at it ([#1325](https://github.com/monad-xyz/monte/pull/1325)).
+- **[Extended](venues/order-entry/extended.md#orders) and [Coinbase](venues/order-entry/coinbase.md#orders) IOC orders** refused for lack of liquidity now expire instead of counting as rejected orders, which can stop the Strategy. This is a precaution based on the venues’ docs, and has not been seen live ([#1320](https://github.com/monad-xyz/monte/pull/1320)).
+
+#### Performance Improvements
+- **Uniswap v3, v4, and Slipstream books** now redraw only the price levels an event changes. In simulation benchmarks, run time fell by 72% on Uniswap v3 and 77% on v4. Live feeds use the same code but were not measured ([#1326](https://github.com/monad-xyz/monte/pull/1326)).
+
+### Narrow fixes
+- **[Kalshi recorders](venues/market-data/kalshi.md#gaps-and-validity)** ignore repeated and old messages. Previously, one such message cleared every market’s book and requested new snapshots ([#1311](https://github.com/monad-xyz/monte/pull/1311)).
+- **[Deployment](operations/deployment.md#update-a-host)** now uses a changed `repo_url` on the first deploy. Previously, that deploy fetched from the old repository, and failed if its address no longer answered ([#1338](https://github.com/monad-xyz/monte/pull/1338)).
+- **[Aster recorders](venues/market-data/aster.md)** no longer log a false gap in trade IDs after dropping a liquidation-type trade. Recorded data does not change ([#1311](https://github.com/monad-xyz/monte/pull/1311)).
+
+---
+
 ## [v0.12.0](https://github.com/monad-xyz/monte/releases/tag/v0.12.0) (2026-12-27)
 
 ### Signals

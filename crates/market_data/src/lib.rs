@@ -7,6 +7,7 @@
 
 pub mod aftermath_perps;
 pub mod archive_lock;
+pub mod arcus;
 pub mod aster;
 pub mod atlas;
 mod avro_decode;
@@ -73,7 +74,7 @@ pub mod recorder_common;
 mod recorder_output;
 mod recorder_websocket;
 pub mod replay;
-mod rotating_writer;
+pub mod rotating_writer;
 pub mod segment_compaction;
 mod sequenced_obu;
 pub mod slipstream;
@@ -89,3 +90,4 @@ pub mod travix;
 pub mod univ3;
 pub mod univ4;
 pub mod upbit;
+mod windowed_book;
