@@ -394,6 +394,7 @@ impl BasedOrders {
                 client_order_id: cloid,
                 post_only: request.post_only,
                 price_ticks,
+                modified_from: Vec::new(),
                 order_id: None,
                 placing: true,
                 cancel: CancelState::None,
@@ -608,6 +609,7 @@ impl BasedOrders {
                 client_order_id: parent_cloid.clone(),
                 post_only: parent_post_only,
                 price_ticks,
+                modified_from: Vec::new(),
                 order_id: parent_oid,
                 placing: true,
                 cancel: CancelState::None,
@@ -733,7 +735,8 @@ impl BasedOrders {
                 order.live.executed().saturating_add(steps)
             )
         };
-        let events = order.execute(&input, id, steps, qty, fee)?;
+        let ticks = self.units.price_to_ticks(input.price);
+        let events = order.execute(&input, id, steps, ticks, qty, fee)?;
         if input.trade_id > 0 {
             self.seen_trades.insert(input.trade_id);
             self.last_trade_id = Some(
