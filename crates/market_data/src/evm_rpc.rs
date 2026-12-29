@@ -280,13 +280,8 @@ impl EvmRpcClient {
     pub(crate) async fn ensure_past_state(&self, number: u64) -> Result<()> {
         // Init code that returns the block time the call runs at.
         let call = json!([{"data": "0x4260005260206000f3"}, to_hex_quantity(number)]);
-        // Whoever refuses this call may still serve the state.
-        let Ok(raw) = self.rpc::<String>("eth_call", call).await else {
-            return Ok(());
-        };
-        let Ok(ran_at) = hex_seconds_to_ns(&raw) else {
-            return Ok(());
-        };
+        let request = || self.rpc::<String>("eth_call", call.clone());
+        let ran_at = hex_seconds_to_ns(&retry_state_lag(request, &STATE_LAG_DELAYS).await?)?;
         if ran_at > self.block_info(number).await?.timestamp_ns {
             bail!(
                 "the RPC answers for past block {number} with its newest state; \
@@ -615,6 +610,28 @@ mod tests {
 
         assert_eq!(result, "0x2a");
         assert_eq!(served.load(Ordering::SeqCst), 3, "both 5xx retried");
+    }
+
+    #[tokio::test]
+    async fn a_failed_request_does_not_skip_the_past_state_check() {
+        use crate::onchain::test_chain::serve_answers;
+        let error = |code: i64, message: &str| json!({"error": {"code": code, "message": message}});
+        let newest = json!({"result": format!("0x{:064x}", 110)});
+        for (answers, expected) in [
+            (
+                vec![
+                    error(-32603, "invalid block height: 100"),
+                    newest,
+                    json!({"result": {"timestamp": "0x64"}}),
+                ],
+                "newest state",
+            ),
+            (vec![error(-32005, "rate limited")], "rate limited"),
+        ] {
+            let client = EvmRpcClient::new(serve_answers(answers).await, None, 5).unwrap();
+            let error = client.ensure_past_state(100).await.unwrap_err();
+            assert!(error.to_string().contains(expected), "{error}");
+        }
     }
 
     /// A 4xx is the request's own fault and would fail the same way forever.

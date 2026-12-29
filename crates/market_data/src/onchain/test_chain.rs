@@ -110,6 +110,11 @@ impl FakeChain {
                     .to_ascii_lowercase();
                 match (self.views.get(&(to, data)), self.missing_view_error) {
                     (Some(value), _) => json!(value),
+                    // Init code that asks for the block time.
+                    (None, _) if params[0]["to"].is_null() => {
+                        let number = params[1].as_str().unwrap().trim_start_matches("0x");
+                        self.block(u64::from_str_radix(number, 16).unwrap())["timestamp"].clone()
+                    }
                     (None, Some(message)) => {
                         return json!({
                             "jsonrpc": "2.0", "id": request["id"],
@@ -178,6 +183,27 @@ impl FakeChain {
         });
         url
     }
+}
+
+/// Serve `answers` in order, one per request; returns the URL.
+pub(crate) async fn serve_answers(answers: Vec<JsonValue>) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", http.local_addr().unwrap());
+    tokio::spawn(async move {
+        for answer in answers {
+            let (mut stream, _) = http.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            let body = answer.to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    url
 }
 
 /// Hex return data of `words`.
