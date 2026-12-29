@@ -7,7 +7,9 @@ import shutil
 from tempfile import TemporaryDirectory
 import unittest
 from typing import Any
+from unittest import mock
 
+from monte._hashing import canonical_json_digest
 from monte.fit_signals import SpreadFilteredMidpointFitSignal
 from monte.signal_sampling import SignalSampling, SignalSamplingSpec, TradeSampler
 from monte.signals import BookField, LinearCombination, Midpoint, PriceForSize, Signal
@@ -355,6 +357,14 @@ class StrategyDefinitionTests(unittest.TestCase):
             with self.subTest(kwargs=kwargs):
                 with self.assertRaisesRegex(ValueError, message):
                     TradingHours(**arguments)
+
+    def test_signal_id_is_hashed_once(self) -> None:
+        signal = Midpoint("KURU2.MONUSDC")
+        with mock.patch(
+            "monte.signals.signal.canonical_json_digest", wraps=canonical_json_digest
+        ) as digest:
+            self.assertEqual(signal.id, signal.id)
+        digest.assert_called_once()
 
     def test_actor_ids_are_deterministic(self) -> None:
         valuation = Midpoint("OKX.MONUSDT")

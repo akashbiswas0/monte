@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any, Mapping, Sequence
 
 from monte.market_data.venue_names import canonicalize_payload
@@ -114,7 +115,8 @@ class Signal:
             return Constant(value)
         return None
 
-    @property
+    # A Signal is frozen, and hashing a large TreeEnsemble again and again is slow.
+    @cached_property
     def id(self) -> str:
         digest = canonical_json_digest(_json_value(self.params, signal_refs=True), 16)
         return f"{self.name}:{digest}"
