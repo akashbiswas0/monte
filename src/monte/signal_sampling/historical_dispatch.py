@@ -206,7 +206,7 @@ def build_signal_sampling_plan(
     )
 
     day_ranges = split_by_utc_day(start_ns, end_ns)
-    # Its row covers the whole run, which no single day replays.
+    # It fires once, at the end of the job, but each day would fire it.
     if len(day_ranges) > 1 and any(
         isinstance(sampler, dict) and sampler.get("type") == "EndSampler"
         for sampler in spec.get("samplers") or ()
