@@ -2224,6 +2224,8 @@ fn perp_fill_reported_after_the_modify_reply_stays_on_the_order_it_traded_on() {
                     .apply_order_event(event.event)
                     .unwrap_or_else(|error| panic!("{side:?} fill at {price}: {error}"));
             }
+            let left = manager.live_order(&ids[2]).unwrap().remaining_quantity;
+            assert!((left - (0.010 - cum.parse::<f64>().unwrap())).abs() < 1e-9, "{left}");
         }
         for (id, filled) in ids.iter().zip([0.002, 0.003, 0.005]) {
             let order = manager.live_order(id).unwrap();
