@@ -1,3 +1,4 @@
+use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use reqwest::{Client, StatusCode};
@@ -274,15 +275,35 @@ impl EvmRpcClient {
         })
     }
 
+    /// Refuse an RPC that answers for past block `number` with its newest
+    /// state. HyperEVM's public RPC does, without an error.
+    pub(crate) async fn ensure_past_state(&self, number: u64) -> Result<()> {
+        // Init code that returns the block time the call runs at.
+        let call = json!([{"data": "0x4260005260206000f3"}, to_hex_quantity(number)]);
+        // Whoever refuses this call may still serve the state.
+        let Ok(raw) = self.rpc::<String>("eth_call", call).await else {
+            return Ok(());
+        };
+        let Ok(ran_at) = hex_seconds_to_ns(&raw) else {
+            return Ok(());
+        };
+        if ran_at > self.block_info(number).await?.timestamp_ns {
+            bail!(
+                "the RPC answers for past block {number} with its newest state; \
+                 set one that serves state at past blocks"
+            );
+        }
+        Ok(())
+    }
+
     pub fn has_websocket(&self) -> bool {
         self.ws_url.is_some()
     }
 
     /// Number and hash of the chain's latest finalized block.
     pub async fn finalized_head(&self) -> Result<(u64, String)> {
-        let block: RpcHead = self
-            .rpc("eth_getBlockByNumber", json!(["finalized", false]))
-            .await?;
+        let request = || self.rpc::<RpcHead>("eth_getBlockByNumber", json!(["finalized", false]));
+        let block = retry_state_lag(request, &STATE_LAG_DELAYS).await?;
         Ok((parse_hex_u64(&block.number)?, block.hash))
     }
 

@@ -357,6 +357,8 @@ impl OnchainVenue for PendleVenue {
                 "{VENUE}: nothing archived; starting from the pools at finalized block {head}"
             );
             frontiers = vec![Some(head); self.pools.len()];
+        } else if let Some(oldest) = frontiers.iter().flatten().min() {
+            self.rpc.ensure_past_state(*oldest).await?;
         }
         let Some(oldest) = frontiers.iter().flatten().min().copied() else {
             return Ok(None);

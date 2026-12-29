@@ -462,6 +462,8 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
                 P::VENUE
             );
             frontiers = vec![Some(head); self.pools.len()];
+        } else if let Some(oldest) = frontiers.iter().flatten().min() {
+            self.rpc.ensure_past_state(*oldest).await?;
         }
         let oldest = frontiers.iter().flatten().min().copied();
         let Some(oldest) = oldest else {

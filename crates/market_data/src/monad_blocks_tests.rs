@@ -241,6 +241,33 @@ async fn finalized_after_takes_every_notification_already_waiting() {
     );
 }
 
+#[tokio::test]
+async fn polling_outlasts_a_node_without_the_finalized_block_yet() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_url = format!("http://{}", http.local_addr().unwrap());
+    tokio::spawn(async move {
+        for answer in [
+            json!({"error": {"code": -32603, "message": "invalid block height: 101"}}),
+            json!({"result": {"number": "0x65", "hash": "0xhash101"}}),
+        ] {
+            let (mut stream, _) = http.accept().await.unwrap();
+            let mut request = vec![0u8; 4096];
+            let _ = stream.read(&mut request).await.unwrap();
+            let body = answer.to_string();
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+        }
+    });
+    let rpc = EvmRpcClient::new(http_url, None, 5).unwrap();
+    let mut tracker = MonadBlockTracker::new(rpc, "test");
+    let finalized = tracker.finalized_after(100).await;
+    assert!(matches!(finalized, Ok(101)), "{finalized:?}");
+}
+
 /// Live check against `RPC_URL` and `RPC_WEBSOCKET_URL`:
 /// `cargo test -p monte-market-data live_tracker -- --ignored`.
 #[tokio::test]

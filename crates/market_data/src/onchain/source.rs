@@ -64,7 +64,9 @@ pub(crate) trait LogSource {
 /// state; the same call succeeds moments later.
 pub(crate) fn is_state_lag(error: &anyhow::Error) -> bool {
     let message = format!("{error:#}");
-    message.contains("Block requested not found") || message.contains("historical state")
+    message.contains("Block requested not found")
+        || message.contains("historical state")
+        || message.contains("invalid block height")
 }
 
 /// Retry `attempt` after each delay while it fails with [`is_state_lag`].
