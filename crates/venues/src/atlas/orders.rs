@@ -211,8 +211,9 @@ pub(crate) fn reject_reason(code: i64, message: &str) -> RejectReason {
         // Refused before it reached the book, nothing applied: wait.
         -10006 | -10007 | -10008 | -10009 | -20015 | -11018 | -11030 | -11031 | -11049 | -11195
         | 227 => RejectReason::NotSent(text),
-        32 | 33 | 34 | 38 | 45 | 46 | 47 | 49 | 50 | -32602 | -10022 | -10023 | -10013
-        | -10015 => RejectReason::InvalidOrder(text),
+        32 | 33 | 34 | 38 | 45 | 46 | 47 | 49 | 50 | -32602 | -10022 | -10023 | -10013 | -10015 => {
+            RejectReason::InvalidOrder(text)
+        }
         _ => RejectReason::VenueError(text),
     }
 }
