@@ -376,7 +376,7 @@ fn refusals_map_to_reasons() {
         (-20015, RejectKind::UnknownOutcome, "not_sent"),
         (33, RejectKind::LocalCheck, "invalid_order"),
         (-10022, RejectKind::LocalCheck, "invalid_order"),
-        (-10023, RejectKind::LocalCheck, "invalid_order"),
+        (-10023, RejectKind::Expected, "post_only_mode"),
         (61, RejectKind::Unexpected, "venue_error"),
         (21, RejectKind::Unexpected, "venue_error"),
     ];
