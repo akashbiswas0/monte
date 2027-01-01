@@ -966,7 +966,10 @@ mod tests {
         assert!(check(&[4, 5, 8, 12, 16], 16).unwrap().is_empty());
         assert!(check(&[0, 2, 8, 16, 24], 24).unwrap().is_empty());
         // Every four hours from 08:00, but 12:00 or 20:00 is missing.
-        assert_eq!(check(&[4, 5, 8, 16, 20], 20).unwrap(), BTreeSet::from([DAY]));
+        assert_eq!(
+            check(&[4, 5, 8, 16, 20], 20).unwrap(),
+            BTreeSet::from([DAY])
+        );
         assert_eq!(check(&[12, 13, 16, 24], 24).unwrap(), BTreeSet::from([DAY]));
         assert_eq!(check(&[1, 2, 5, 9], 9).unwrap(), BTreeSet::from([DAY]));
         assert_eq!(check(&[4, 5, 8, 9], 9).unwrap(), BTreeSet::from([DAY]));
