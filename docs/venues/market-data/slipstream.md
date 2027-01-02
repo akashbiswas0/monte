@@ -124,7 +124,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
 
   | Chain | ID | Native | Default `CLFactory` | HTTP RPC Env Var (default) | Websocket Env Var (default) |
   | --- | --- | --- | --- | --- | --- |
-  | Base | `8453` | `ETH` | `0x5e7bb104d84c7cb9b682aac2f3d509f5f406809a` | `BASE_RPC_URL` (`https://mainnet.base.org`) | `BASE_RPC_WEBSOCKET_URL` (`—`) |
+  | Base | `8453` | `ETH` | `0x5e7bb104d84c7cb9b682aac2f3d509f5f406809a` | `BASE_RPC_URL` (`https://base-rpc.publicnode.com`) | `BASE_RPC_WEBSOCKET_URL` (`—`) |
   | Elysium | `99901` | `HYPE` | `0xefd7a089d3057f05189b05f74ffcf30610c42891` | `ELYSIUM_RPC_URL` (`https://rpc.elysium.kinetiq.xyz`) | `ELYSIUM_RPC_WEBSOCKET_URL` (`—`) |
 
 ::: details Storage slot layouts and Avro schemas

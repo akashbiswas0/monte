@@ -241,7 +241,7 @@ pub const KNOWN_CHAINS: &[ChainSpec] = &[
         pendle_limit_router: Some(crate::pendle_lob::LIMIT_ROUTER),
         http_rpc_env: "BASE_RPC_URL",
         ws_rpc_env: "BASE_RPC_WEBSOCKET_URL",
-        default_http_rpc: Some("https://mainnet.base.org"),
+        default_http_rpc: Some("https://base-rpc.publicnode.com"),
         default_ws_rpc: None,
     },
     ChainSpec {

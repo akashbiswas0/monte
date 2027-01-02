@@ -235,7 +235,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
   | Ethereum | `1` | `ETH` | `0x000000000004444c5dc75cb358380d2e3de08a90` | `ETHEREUM_RPC_URL` (`https://ethereum-rpc.publicnode.com`) | `ETHEREUM_RPC_WEBSOCKET_URL` (`—`) |
   | Monad | `143` | `MON` | `0x188d586ddcf52439676ca21a244753fa19f9ea8e` | `RPC_URL` (`https://rpc.monad.xyz`) | `RPC_WEBSOCKET_URL` (`wss://rpc.monad.xyz`) |
   | HyperEVM | `999` | `HYPE` | `0x12d4fd9c5dedd00ab8a0bce2cf0167bbf94b6b1f` | `HYPEREVM_RPC_URL` (`https://rpc.hyperliquid.xyz/evm`) | `HYPEREVM_RPC_WEBSOCKET_URL` (`—`) |
-  | Base | `8453` | `ETH` | `0x498581ff718922c3f8e6a244956af099b2652b2b` | `BASE_RPC_URL` (`https://mainnet.base.org`) | `BASE_RPC_WEBSOCKET_URL` (`—`) |
+  | Base | `8453` | `ETH` | `0x498581ff718922c3f8e6a244956af099b2652b2b` | `BASE_RPC_URL` (`https://base-rpc.publicnode.com`) | `BASE_RPC_WEBSOCKET_URL` (`—`) |
   | Arbitrum One | `42161` | `ETH` | `0x360e68faccca8ca495c1b759fd9eee466db9fb32` | `ARBITRUM_RPC_URL` (`https://arb1.arbitrum.io/rpc`) | `ARBITRUM_RPC_WEBSOCKET_URL` (`—`) |
   | Elysium | `99901` | `HYPE` | `0xe2e105d3f7209a9da11f83ccf3e7398a753823f1` | `ELYSIUM_RPC_URL` (`https://rpc.elysium.kinetiq.xyz`) | `ELYSIUM_RPC_WEBSOCKET_URL` (`—`) |
 

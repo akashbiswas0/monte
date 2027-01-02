@@ -338,7 +338,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
   | X Layer | `196` | `0x544bf81c855ae84c1e8b65d5e38770898d01eee2` | none | `0x888888888889758f76e7103c6cbf23abbf58f946` | `XLAYER_RPC_URL` (`https://rpc.xlayer.tech`) | `XLAYER_RPC_WEBSOCKET_URL` (none) |
   | HyperEVM | `999` | `0xb5cd902cbef8461b8d6fa852f93784f090fd7beb` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `HYPEREVM_RPC_URL` (`https://rpc.hyperliquid.xyz/evm`) | `HYPEREVM_RPC_WEBSOCKET_URL` (none) |
   | Robinhood Chain | `4663` | `0x544bf81c855ae84c1e8b65d5e38770898d01eee2` | none | `0x888888888889758f76e7103c6cbf23abbf58f946` | `ROBINHOOD_RPC_URL` (`https://rpc.mainnet.chain.robinhood.com`) | `ROBINHOOD_RPC_WEBSOCKET_URL` (none) |
-  | Base | `8453` | `0x81e80a50e56d10c501ff17b5fe2f662bd9ea4590` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `BASE_RPC_URL` (`https://mainnet.base.org`) | `BASE_RPC_WEBSOCKET_URL` (none) |
+  | Base | `8453` | `0x81e80a50e56d10c501ff17b5fe2f662bd9ea4590` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `BASE_RPC_URL` (`https://base-rpc.publicnode.com`) | `BASE_RPC_WEBSOCKET_URL` (none) |
   | Plasma | `9745` | `0x84a240fa784e7f03cb99ba3716065961c5d0d531` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `PLASMA_RPC_URL` (`https://rpc.plasma.to`) | `PLASMA_RPC_WEBSOCKET_URL` (none) |
   | Arbitrum One | `42161` | `0x49f2f7002669e0e4425fa0203975625ab4af3143` | `V5`, `V4`, `V3`, `V1` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `ARBITRUM_RPC_URL` (`https://arb1.arbitrum.io/rpc`) | `ARBITRUM_RPC_WEBSOCKET_URL` (none) |
 
