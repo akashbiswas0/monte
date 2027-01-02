@@ -161,15 +161,17 @@ impl EvmRpcClient {
                     results[index] = envelope.result;
                 }
             }
-            if refused.is_empty() {
+            // Only ever shrinks, so a reply sent twice can't keep this going.
+            let asked = waiting.len();
+            waiting.retain(|index| refused.contains(index));
+            if waiting.is_empty() {
                 break;
             }
             eprintln!(
-                "rpc {method}: {} of {} calls rate limited; retrying them",
-                refused.len(),
+                "rpc {method}: {} of {asked} calls rate limited; retrying them",
                 waiting.len()
             );
-            if refused.len() < waiting.len() {
+            if waiting.len() < asked {
                 // The provider is answering, so this is no failed attempt.
                 attempt = 1;
                 delay = RPC_RETRY_BASE;
@@ -177,7 +179,6 @@ impl EvmRpcClient {
                 attempt += 1;
                 delay = (delay * 2).min(RPC_RETRY_MAX);
             }
-            waiting = refused;
             tokio::time::sleep(jittered(delay)).await;
         }
         Ok(results)
@@ -642,20 +643,21 @@ mod tests {
         assert_eq!(served.load(Ordering::SeqCst), 1, "no retry for 4xx");
     }
 
-    /// Answer every other call of a batch and refuse the rest with `code`.
-    /// Returns how many calls each batch had.
+    /// Answer every other call of a batch and refuse the rest with `code`,
+    /// each of them twice. Returns how many calls each batch had.
     async fn serve_half(code: i64) -> (String, Arc<Mutex<Vec<usize>>>) {
         let batches = Arc::new(Mutex::new(Vec::new()));
         let seen = Arc::clone(&batches);
         let url = serve_json(move |_, batch| {
             let calls = batch.as_array().expect("a batch");
             seen.lock().unwrap().push(calls.len());
-            let answers = calls.iter().enumerate().map(|(place, call)| {
+            let answers = calls.iter().enumerate().flat_map(|(place, call)| {
                 if place % 2 == 0 {
-                    json!({"jsonrpc": "2.0", "id": call["id"], "result": call["params"][0]})
+                    vec![json!({"jsonrpc": "2.0", "id": call["id"], "result": call["params"][0]})]
                 } else {
-                    json!({"jsonrpc": "2.0", "id": call["id"],
-                           "error": {"code": code, "message": "refused"}})
+                    let refusal = json!({"jsonrpc": "2.0", "id": call["id"],
+                                         "error": {"code": code, "message": "refused"}});
+                    vec![refusal; 2]
                 }
             });
             (200, answers.collect())
