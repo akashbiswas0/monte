@@ -207,7 +207,7 @@ impl BybitOrders {
             Some(_) => return Err(ExecutionError::new("invalid Bybit execution side")),
         };
 
-        let (fee_quote, base_fee_deducted) =
+        let (fee_quote, base_fee) =
             self.compute_fee_quote(side, price, quantity, raw_fee, fee_currency, fee_rate);
 
         let stamp = Stamp::from_ms(parse_u64_field(&item["execTime"]), now);
@@ -232,8 +232,8 @@ impl BybitOrders {
         )?;
         self.record_exec_id(exec_id);
         match side {
-            Side::Buy => self.position_delta += quantity - base_fee_deducted,
-            Side::Sell => self.position_delta -= quantity,
+            Side::Buy => self.position_delta += quantity - base_fee,
+            Side::Sell => self.position_delta -= quantity + base_fee,
         }
         self.after_update(&internal_order_id);
         Ok(())
@@ -270,10 +270,9 @@ impl BybitOrders {
         match self.units.category {
             Category::Linear => (raw_fee, 0.0),
             Category::Spot => match fee_currency {
+                // Buy fees, and the rebate of a maker Sell, change the base balance.
                 Some(coin) if coin.eq_ignore_ascii_case(&self.units.base) => {
-                    // Spot Buy fees are typically deducted from the received base coin.
-                    let base_deducted = if side == Side::Buy { raw_fee } else { 0.0 };
-                    (raw_fee * price, base_deducted)
+                    (raw_fee * price, raw_fee)
                 }
                 Some(coin) if coin.eq_ignore_ascii_case(&self.units.quote) => (raw_fee, 0.0),
                 None => {
@@ -363,7 +362,9 @@ fn parse_positive_f64_field(value: &Value, label: &str) -> Result<f64, Execution
     let parsed = non_empty_str(value)
         .and_then(|s| s.parse::<f64>().ok())
         .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or_else(|| ExecutionError::new(format!("Bybit execution has invalid {label}: {value}")))?;
+        .ok_or_else(|| {
+            ExecutionError::new(format!("Bybit execution has invalid {label}: {value}"))
+        })?;
     Ok(parsed)
 }
 
@@ -376,10 +377,7 @@ pub(super) fn parse_u64_field(value: &Value) -> Option<u64> {
 fn is_liquidation_cancel(cancel_type: &str) -> bool {
     matches!(
         cancel_type,
-        "CancelAllBeforeLiq"
-            | "CancelByPrepareLiq"
-            | "CancelAllBeforeAdl"
-            | "CancelByPrepareAdl"
+        "CancelAllBeforeLiq" | "CancelByPrepareLiq" | "CancelAllBeforeAdl" | "CancelByPrepareAdl"
     )
 }
 
@@ -430,7 +428,8 @@ pub(super) fn classify_submit_code(code: i64, msg: &str) -> RejectReason {
                 RejectReason::InvalidPrice(text)
             } else if lower.contains("qty") || lower.contains("quantity") {
                 RejectReason::InvalidSize(text)
-            } else if lower.contains("notional") || lower.contains("value") || lower.contains("amt") {
+            } else if lower.contains("notional") || lower.contains("value") || lower.contains("amt")
+            {
                 RejectReason::BelowMinimumValue(text)
             } else {
                 RejectReason::InvalidOrder(text)
@@ -464,10 +463,11 @@ fn classify_reject_reason(reason: &str) -> RejectReason {
         "EC_InvalidAmount" | "EC_InvalidBaseValue" => {
             RejectReason::BelowMinimumValue(reason.to_owned())
         }
-        "EC_DuplicatedClOrdID" | "EC_MissingClOrdID" | "EC_UnknownOrderType"
-        | "EC_UnknownSide" | "EC_UnknownTimeInForce" => {
-            RejectReason::InvalidOrder(reason.to_owned())
-        }
+        "EC_DuplicatedClOrdID"
+        | "EC_MissingClOrdID"
+        | "EC_UnknownOrderType"
+        | "EC_UnknownSide"
+        | "EC_UnknownTimeInForce" => RejectReason::InvalidOrder(reason.to_owned()),
         other => RejectReason::VenueError(other.to_owned()),
     }
 }
@@ -565,19 +565,28 @@ mod tests {
     fn classify_submit_code_pins_linear_and_spot_codes() {
         for code in [10006, 10018, 10403, 10429] {
             assert!(
-                matches!(classify_submit_code(code, "rate"), RejectReason::RateLimited(_)),
+                matches!(
+                    classify_submit_code(code, "rate"),
+                    RejectReason::RateLimited(_)
+                ),
                 "code {code} should map to RateLimited"
             );
         }
         for code in [110003, 170132, 170133, 170134, 170192, 170193, 170194] {
             assert!(
-                matches!(classify_submit_code(code, "price"), RejectReason::InvalidPrice(_)),
+                matches!(
+                    classify_submit_code(code, "price"),
+                    RejectReason::InvalidPrice(_)
+                ),
                 "code {code} should map to InvalidPrice"
             );
         }
         for code in [110017, 170135, 170136, 170137, 170148] {
             assert!(
-                matches!(classify_submit_code(code, "qty"), RejectReason::InvalidSize(_)),
+                matches!(
+                    classify_submit_code(code, "qty"),
+                    RejectReason::InvalidSize(_)
+                ),
                 "code {code} should map to InvalidSize"
             );
         }
@@ -592,7 +601,10 @@ mod tests {
         }
         for code in [110072, 170141] {
             assert!(
-                matches!(classify_submit_code(code, "dup"), RejectReason::InvalidOrder(_)),
+                matches!(
+                    classify_submit_code(code, "dup"),
+                    RejectReason::InvalidOrder(_)
+                ),
                 "code {code} should map to InvalidOrder"
             );
         }

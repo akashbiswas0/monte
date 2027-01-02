@@ -4,10 +4,10 @@ use crate::evm_rpc::EvmRpcClient;
 use crate::onchain::resolve::{ResolveAt, listed_once};
 use crate::onchain::run::RunConfig;
 use crate::recorded_instruments::load_recorded;
+use anyhow::{Context, Result, anyhow};
 use monte_venues::crystal::DEFAULT_ROUTER;
 use monte_venues::crystal::definition::{self, MarketDefinition};
 use monte_venues::evm::market_definition::ensure_distinct_names;
-use anyhow::{Context, Result, anyhow};
 use serde::Deserialize;
 use std::env;
 
@@ -16,6 +16,7 @@ const RPC_TIMEOUT_SECS: u64 = 30;
 /// Recording Crystal through the shared on-chain engine: a bounded backfill with
 /// `END_BLOCK`, or finalized-block follow mode with `FOLLOW=true`.
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenvy::dotenv().ok();
     let rpc = EvmRpcClient::new(
         env::var("CRYSTAL_RPC_HTTP_URL")

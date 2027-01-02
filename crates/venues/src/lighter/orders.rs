@@ -176,7 +176,8 @@ impl OutgoingBatch {
                 let infos_len: usize = txs.iter().map(|tx| tx.tx_info.len()).sum();
                 // Double-escaping `tx_info` expands each `"` to `\\\"` (+2 bytes)
                 // plus ~8 bytes per tx for framing and types.
-                let mut out = String::with_capacity(96 + self.id.len() + infos_len * 2 + txs.len() * 12);
+                let mut out =
+                    String::with_capacity(96 + self.id.len() + infos_len * 2 + txs.len() * 12);
                 let _ = write!(
                     out,
                     r#"{{"type":"jsonapi/sendtxbatch","data":{{"id":"{}","tx_types":"["#,
@@ -388,19 +389,15 @@ impl LighterOrders {
     }
     pub(super) fn start_refill(&mut self, refill: &mut Refill) -> Result<(), String> {
         for (index, key) in self.keys.iter_mut().enumerate() {
-            if let LighterSigner::Schnorr(signer) = &mut key.signer
-                && signer.needs_precompute()
-            {
-                return refill.start(index, signer);
+            if key.signer.needs_precompute() {
+                return refill.start(index, &mut key.signer);
             }
         }
         Ok(())
     }
 
     pub(super) fn finish_refill(&mut self, key: usize, item: PrecomputedCommitment) {
-        if let LighterSigner::Schnorr(signer) = &mut self.keys[key].signer {
-            signer.install(item);
-        }
+        self.keys[key].signer.install(item);
     }
 
     /// Pick up a completed refill even when commands continuously win select.
@@ -430,10 +427,19 @@ impl LighterOrders {
     pub(crate) fn nonce_unknown(&self, key: usize) -> bool {
         self.keys[key].next_nonce.is_none()
     }
+    /// Whether queued requests are waiting for `key`'s nonce to be read again.
     pub(crate) fn refresh_needed(&self, key: usize) -> bool {
+        self.nonce_unknown(key) && self.has_queued_for(key) && self.flight_count(key) == 0
+    }
+    /// Whether to read `key`'s nonce before anything is queued, so the next
+    /// order does not wait for it. Not while a transaction sent on the key has
+    /// yet to execute, including a recovery cancel: it may still use its
+    /// nonce or be dropped.
+    pub(crate) fn early_refresh_needed(&self, key: usize) -> bool {
         self.nonce_unknown(key)
-            && self.has_queued_for(key)
             && self.flight_count(key) == 0
+            && !self.executing.values().any(|(sent_on, _)| *sent_on == key)
+            && !self.sweep_pending(key)
     }
     /// Queue `request`, or say why it cannot be sent.
     pub(crate) fn submit(
@@ -918,7 +924,11 @@ impl LighterOrders {
     /// A failed REST send has no socket reply to wait for. Its nonce may
     /// have been consumed, so the next sweep must read it from the venue.
     pub(super) fn abandon_sweep(&mut self, request_id: &str) {
-        if let Some(pos) = self.in_flight.iter().position(|batch| batch.id == request_id) {
+        if let Some(pos) = self
+            .in_flight
+            .iter()
+            .position(|batch| batch.id == request_id)
+        {
             let batch = self.in_flight.remove(pos).expect("matched sweep");
             self.keys[batch.key].next_nonce = None;
         }

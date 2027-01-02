@@ -27,7 +27,7 @@ const response = (ok, payload) => ({ ok, status: ok ? 200 : 500, json: async () 
 
 function availabilityPage(fetch) {
   const shown = [];
-  const page = runPage("index.html", ["loadCoverage", "applyFilters", "coverageFilterKey", "setLoading"], {
+  const page = runPage("coverage.html", ["loadCoverage", "applyFilters", "coverageFilterKey", "setLoading"], {
     fetch, shown, rangeNotice: "", coverageData: null, coverageRequest: 0, coverageAbort: undefined,
     requestedFilterKey: undefined, filterState: { exchange: null, family: null },
     selectedRequestWindow: () => ({ start: "2026-12-27T00:00:00Z", end: "2026-12-28T00:00:00Z" }),

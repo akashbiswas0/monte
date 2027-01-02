@@ -117,12 +117,8 @@ fn whype_kntq() -> SlipstreamMarket {
 #[test]
 fn inverted_aero_pool_applies_logs_and_keeps_uncrossed_book() {
     let rpc = EvmRpcClient::new("http://127.0.0.1:1".to_owned(), None, 1).unwrap();
-    let mut venue = PoolVenue::<Slipstream>::new(
-        99901,
-        vec![whype_kntq()],
-        vec!["{}".to_owned()],
-        rpc,
-    );
+    let mut venue =
+        PoolVenue::<Slipstream>::new(99901, vec![whype_kntq()], vec!["{}".to_owned()], rpc);
 
     let mut pool = PoolState::empty();
     pool.sqrt_price_x96 = sqrt_price_x96_at_tick(TICK);
@@ -160,8 +156,12 @@ fn inverted_aero_pool_applies_logs_and_keeps_uncrossed_book() {
     }
     assert_eq!(from_archive, live);
 
-    let snap_val = venue.snapshot(&state, 0, &at, at.timestamp_ns).unwrap().unwrap();
-    let snap: crate::slipstream::store::StoredSnapshot = apache_avro::from_value(&snap_val).unwrap();
+    let snap_val = venue
+        .snapshot(&state, 0, &at, at.timestamp_ns)
+        .unwrap()
+        .unwrap();
+    let snap: crate::slipstream::store::StoredSnapshot =
+        apache_avro::from_value(&snap_val).unwrap();
     assert_eq!(snap.fee, 2168);
     assert_eq!(snap.unstaked_fee, 100_000);
 
@@ -193,7 +193,8 @@ fn pool_venue_scopes_archive_root_and_lock_by_chain() {
     let rpc = EvmRpcClient::new("http://127.0.0.1:1".to_owned(), None, 1).unwrap();
     let base =
         PoolVenue::<Slipstream>::new(8453, vec![whype_kntq()], vec!["{}".to_owned()], rpc.clone());
-    let elysium = PoolVenue::<Slipstream>::new(99901, vec![whype_kntq()], vec!["{}".to_owned()], rpc);
+    let elysium =
+        PoolVenue::<Slipstream>::new(99901, vec![whype_kntq()], vec!["{}".to_owned()], rpc);
     assert_eq!(base.archive_category().as_deref(), Some("8453"));
     assert_eq!(elysium.archive_category().as_deref(), Some("99901"));
     assert_eq!(
@@ -204,8 +205,14 @@ fn pool_venue_scopes_archive_root_and_lock_by_chain() {
         elysium.archive_root(std::path::Path::new("/data")),
         std::path::PathBuf::from("/data/slipstream/99901")
     );
-    assert_eq!(base.legacy_archive_root(std::path::Path::new("/data")), None);
-    assert_eq!(elysium.legacy_archive_root(std::path::Path::new("/data")), None);
+    assert_eq!(
+        base.legacy_archive_root(std::path::Path::new("/data")),
+        None
+    );
+    assert_eq!(
+        elysium.legacy_archive_root(std::path::Path::new("/data")),
+        None
+    );
 }
 
 fn base_eth_usdc() -> SlipstreamMarket {
@@ -426,7 +433,8 @@ async fn read_pool_uses_chain_specific_slots_and_reads_fees_in_parallel() {
         if method == "eth_getStorageAt" {
             let slot_hex = params[1].as_str().unwrap().to_owned();
             seen_slots_clone.lock().unwrap().push(slot_hex.clone());
-            let mut reply = "0x0000000000000000000000000000000000000000000000000000000000000000".to_owned();
+            let mut reply =
+                "0x0000000000000000000000000000000000000000000000000000000000000000".to_owned();
             if slot_hex == monte_venues::evm::hex::hex_data(slot(6)) {
                 reply = encode_slot0_word(TICK);
             } else if slot_hex == monte_venues::evm::hex::hex_data(slot(16))
@@ -455,8 +463,12 @@ async fn read_pool_uses_chain_specific_slots_and_reads_fees_in_parallel() {
     assert_eq!(base_state.liquidity, L as u128);
     {
         let slots = seen_slots.lock().unwrap();
-        assert!(slots.contains(&monte_venues::evm::hex::hex_data(slot(BASE_SLIPSTREAM_STORAGE.liquidity))));
-        assert!(!slots.contains(&monte_venues::evm::hex::hex_data(slot(ELYSIUM_SLIPSTREAM_STORAGE.liquidity))));
+        assert!(slots.contains(&monte_venues::evm::hex::hex_data(slot(
+            BASE_SLIPSTREAM_STORAGE.liquidity
+        ))));
+        assert!(!slots.contains(&monte_venues::evm::hex::hex_data(slot(
+            ELYSIUM_SLIPSTREAM_STORAGE.liquidity
+        ))));
     }
 
     seen_slots.lock().unwrap().clear();
@@ -468,7 +480,9 @@ async fn read_pool_uses_chain_specific_slots_and_reads_fees_in_parallel() {
         seen_slots
             .lock()
             .unwrap()
-            .contains(&monte_venues::evm::hex::hex_data(slot(ELYSIUM_SLIPSTREAM_STORAGE.liquidity)))
+            .contains(&monte_venues::evm::hex::hex_data(slot(
+                ELYSIUM_SLIPSTREAM_STORAGE.liquidity
+            )))
     );
     server.abort();
 }
@@ -564,8 +578,10 @@ async fn resolve_validates_overrides_expected_instrument_nulls_and_unknown_chain
     assert_eq!(defs[0].instrument, "SLIPSTREAM.99901.KNTQHYPE_200");
 
     // Non-Slipstream chain refuses factory lookup cleanly.
-    let unknown_entry: RecordedPool =
-        serde_json::from_str(&format!(r#"{{"chain_id": 143, "pool_address": "{WHYPE_KNTQ_POOL}"}}"#)).unwrap();
+    let unknown_entry: RecordedPool = serde_json::from_str(&format!(
+        r#"{{"chain_id": 143, "pool_address": "{WHYPE_KNTQ_POOL}"}}"#
+    ))
+    .unwrap();
     assert!(
         Slipstream::resolve(
             &rpc,
@@ -613,10 +629,14 @@ async fn verify_refreshes_dynamic_fees_on_historical_backfill_and_recent_blocks(
         if method == "eth_call" {
             let data = params[0]["data"].as_str().unwrap();
             if data.contains(&fee_sel) {
-                return serde_json::Value::String(encode_u128_word(u128::from(fee_clone.load(Ordering::SeqCst))));
+                return serde_json::Value::String(encode_u128_word(u128::from(
+                    fee_clone.load(Ordering::SeqCst),
+                )));
             }
             if data.contains(&unstaked_sel) {
-                return serde_json::Value::String(encode_u128_word(u128::from(unstaked_clone.load(Ordering::SeqCst))));
+                return serde_json::Value::String(encode_u128_word(u128::from(
+                    unstaked_clone.load(Ordering::SeqCst),
+                )));
             }
             if data.contains(&slot0_sel) {
                 return serde_json::Value::String(encode_slot0_view(TICK));
@@ -692,14 +712,20 @@ async fn verify_refreshes_dynamic_fees_on_historical_backfill_and_recent_blocks(
             &drift_ctx,
         )
         .unwrap();
-    assert_eq!(state.books()[0].pool().liquidity, L as u128 + (L / 10) as u128);
+    assert_eq!(
+        state.books()[0].pool().liquidity,
+        L as u128 + (L / 10) as u128
+    );
     let hits_before_drift = storage_hits.load(Ordering::SeqCst);
     let drift_block = BlockRef {
         number: 22_000_101,
         hash: format!("0x{:064x}", 22_000_101),
         timestamp_ns: now_ns + 1_000_000_000,
     };
+    let recording = crate::events::recording::Recording::start();
     let outcome = venue.verify(&mut state, &drift_block).await.unwrap();
+    let lost = format!("slipstream {} snapshot_mismatch", whype_kntq().symbol());
+    assert_eq!(recording.take_lost_books(), [lost]);
     assert!(storage_hits.load(Ordering::SeqCst) > hits_before_drift);
     assert!(outcome.state_changed);
     assert!(outcome.updates.is_empty());
@@ -745,8 +771,12 @@ fn archived_frontiers_skips_empty_newest_snapshot_and_multi_window_replay_update
     .to_string();
     let meta = [("market_definition", market_def.clone())];
 
-    let snap_dir = dir.join("slipstream/99901/snapshot").join(&pool.pool_address);
-    let inc_dir = dir.join("slipstream/99901/incremental").join(&pool.pool_address);
+    let snap_dir = dir
+        .join("slipstream/99901/snapshot")
+        .join(&pool.pool_address);
+    let inc_dir = dir
+        .join("slipstream/99901/incremental")
+        .join(&pool.pool_address);
 
     // Base UTC window 1_797_073_200s (0..900s) and 1_797_074_100s (900..1800s).
     let w0_start = 1_797_073_200_i64 * 1_000_000_000;
@@ -929,8 +959,8 @@ fn archived_frontiers_skips_empty_newest_snapshot_and_multi_window_replay_update
 async fn engine_verify_generation_resyncs_speculator_even_when_tip_is_ahead() {
     use crate::onchain::engine::{Engine, EngineSettings};
     use crate::onchain::live::LiveSink;
-    use crate::onchain::source::LogSource;
     use crate::onchain::proposed_logs::ProposedBlock;
+    use crate::onchain::source::LogSource;
     use crate::onchain::speculative::Speculator;
     use monte_venues::slipstream::slot;
     use std::sync::{
@@ -988,7 +1018,9 @@ async fn engine_verify_generation_resyncs_speculator_even_when_tip_is_ahead() {
         if method == "eth_call" {
             let data = params[0]["data"].as_str().unwrap();
             if data.contains(&fee_sel) {
-                return serde_json::Value::String(encode_u128_word(u128::from(fee_clone.load(Ordering::SeqCst))));
+                return serde_json::Value::String(encode_u128_word(u128::from(
+                    fee_clone.load(Ordering::SeqCst),
+                )));
             }
             if data.contains(&unstaked_sel) {
                 return serde_json::Value::String(encode_u128_word(0));
@@ -1008,7 +1040,12 @@ async fn engine_verify_generation_resyncs_speculator_even_when_tip_is_ahead() {
         boundary_s: i64,
     }
     impl LogSource for BoundarySource {
-        async fn logs(&self, _: &[serde_json::Value], _: u64, _: u64) -> anyhow::Result<Vec<RpcLog>> {
+        async fn logs(
+            &self,
+            _: &[serde_json::Value],
+            _: u64,
+            _: u64,
+        ) -> anyhow::Result<Vec<RpcLog>> {
             Ok(Vec::new())
         }
         async fn block(&self, number: u64) -> anyhow::Result<BlockRef> {
@@ -1105,13 +1142,19 @@ async fn engine_verify_generation_resyncs_speculator_even_when_tip_is_ahead() {
     // Finalized engine records across window boundary after dynamic fee changed on chain.
     fee_pips.store(600, Ordering::SeqCst);
     let before_events = sink.events.len();
-    engine.record_to(&source, &settings, &mut sink, 102).await.unwrap();
+    engine
+        .record_to(&source, &settings, &mut sink, 102)
+        .await
+        .unwrap();
     assert_eq!(engine.verify_generation(), 1);
     let boundary_events = &sink.events[before_events..];
     assert_eq!(boundary_events, &["update", "snapshot"]);
 
     // Tip (103) is strictly ahead of finalized (102), yet verify_generation mismatch resyncs speculator.
-    speculator.on_finalized(&engine, &source, Vec::new()).await.unwrap();
+    speculator
+        .on_finalized(&engine, &source, Vec::new())
+        .await
+        .unwrap();
     assert_eq!(speculator.sink().sessions, 1);
     assert_eq!(speculator.base(), 102);
 
@@ -1164,5 +1207,184 @@ async fn read_pool_rejects_storage_layout_mismatch_against_views() {
         err.to_string().contains("storage layout mismatch"),
         "{err:#}"
     );
+    server.abort();
+}
+
+#[tokio::test]
+async fn clmm_follow_on_empty_archive_honors_explicit_start_block() {
+    use crate::clmm::venue::PoolVenue;
+    use crate::onchain::BlockRef;
+    use crate::onchain::engine::{Engine, EngineSettings};
+    use crate::onchain::live::LiveSink;
+    use crate::onchain::source::LogSource;
+    use crate::slipstream::protocol::Slipstream;
+    use monte_engine::MarketDataUpdate;
+    use monte_venues::slipstream::slot;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    let fee_sel = hex::encode(&monte_venues::evm::abi::encode_call("fee()", &[])[..4]);
+    let unstaked_sel = hex::encode(&monte_venues::evm::abi::encode_call("unstakedFee()", &[])[..4]);
+    let slot0_sel = hex::encode(&monte_venues::evm::abi::encode_call("slot0()", &[])[..4]);
+    let liq_sel = hex::encode(&monte_venues::evm::abi::encode_call("liquidity()", &[])[..4]);
+
+    let window_start_s: i64 = 1_789_999_200;
+    let last_seed_block = Arc::new(AtomicU64::new(0));
+    let last_seed_clone = Arc::clone(&last_seed_block);
+
+    let (url, server) = spawn_rpc_mock(move |method, params| {
+        if method == "eth_getBlockByNumber" {
+            let tag = params[0].as_str().unwrap_or("finalized");
+            // Finalized head is far ahead at block 230.
+            let num: u64 = if tag == "finalized" || tag == "latest" {
+                230
+            } else {
+                u64::from_str_radix(tag.trim_start_matches("0x"), 16).unwrap_or(230)
+            };
+            let ts = window_start_s + num.saturating_sub(100) as i64;
+            return serde_json::json!({
+                "number": format!("0x{num:x}"),
+                "hash": format!("0x{:064x}", num),
+                "timestamp": format!("0x{ts:x}"),
+            });
+        }
+        if method == "eth_getStorageAt" {
+            let slot_hex = params[1].as_str().unwrap();
+            let block_tag = params[2].as_str().unwrap_or("0x0");
+            if let Ok(block_num) = u64::from_str_radix(block_tag.trim_start_matches("0x"), 16) {
+                last_seed_clone.store(block_num, Ordering::SeqCst);
+            }
+            if slot_hex == monte_venues::evm::hex::hex_data(slot(6)) {
+                return serde_json::Value::String(encode_slot0_word(TICK));
+            }
+            if slot_hex == monte_venues::evm::hex::hex_data(slot(13)) {
+                return serde_json::Value::String(encode_u128_word(L as u128));
+            }
+            return serde_json::Value::String(encode_u128_word(0));
+        }
+        if method == "eth_call" {
+            let data = params[0]["data"].as_str().unwrap();
+            if data.contains(&fee_sel) {
+                return serde_json::Value::String(encode_u128_word(500));
+            }
+            if data.contains(&unstaked_sel) {
+                return serde_json::Value::String(encode_u128_word(0));
+            }
+            if data.contains(&slot0_sel) {
+                return serde_json::Value::String(encode_slot0_view(TICK));
+            }
+            if data.contains(&liq_sel) {
+                return serde_json::Value::String(encode_u128_word(L as u128));
+            }
+        }
+        serde_json::Value::Null
+    });
+
+    struct SimpleSource(i64);
+    impl LogSource for SimpleSource {
+        async fn logs(
+            &self,
+            _: &[serde_json::Value],
+            _: u64,
+            _: u64,
+        ) -> anyhow::Result<Vec<RpcLog>> {
+            Ok(Vec::new())
+        }
+        async fn block(&self, number: u64) -> anyhow::Result<BlockRef> {
+            let ts_s = self.0 + (number as i64 - 100);
+            Ok(BlockRef {
+                number,
+                hash: format!("0x{:064x}", number),
+                timestamp_ns: ts_s * 1_000_000_000,
+            })
+        }
+    }
+
+    struct NoLive;
+    impl LiveSink for NoLive {
+        fn publish(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &crate::onchain::MarketKey,
+            _: i64,
+            _: i64,
+            _: Vec<MarketDataUpdate>,
+        ) {
+        }
+    }
+
+    let dir = std::env::temp_dir().join(format!(
+        "slipstream_follow_start_{}_{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let rpc = EvmRpcClient::new(url, None, 1).unwrap();
+    let source = SimpleSource(window_start_s);
+    let settings = EngineSettings {
+        root: &dir,
+        segment_ns: 60_000_000_000,
+        snapshot_ns: 60_000_000_000,
+        batch: 100,
+        codec: apache_avro::Codec::Null,
+        spool: None,
+        follow: true,
+        write_in_background: false,
+    };
+
+    let make_venue = || {
+        PoolVenue::<Slipstream>::new(
+            99901,
+            vec![whype_kntq()],
+            vec!["{}".to_owned()],
+            rpc.clone(),
+        )
+    };
+
+    // Fresh follow run on an empty archive with explicit START_BLOCK=105 must
+    // seed at 104 and begin recording at 105 rather than skipping to finalized+1 (231).
+    let mut engine = Engine::open(make_venue(), &source, &settings, 105)
+        .await
+        .unwrap();
+    assert_eq!(last_seed_block.load(Ordering::SeqCst), 104);
+    assert_eq!(engine.next_block(), 105);
+
+    // Record past the second window boundary (block 220) so the window holding
+    // the snapshot taken at block 159 is published on disk.
+    let mut sink = NoLive;
+    engine
+        .record_to(&source, &settings, &mut sink, 225)
+        .await
+        .unwrap();
+
+    // Positive control: reopening in follow mode with START_BLOCK=105 resumes
+    // from the archived snapshot block rather than rewinding to 105.
+    last_seed_block.store(0, Ordering::SeqCst);
+    let resumed = Engine::open(make_venue(), &source, &settings, 105)
+        .await
+        .unwrap();
+    assert_eq!(last_seed_block.load(Ordering::SeqCst), 159);
+    assert_eq!(resumed.next_block(), 160);
+
+    // START_BLOCK ahead of the finalized head: the block before it could still
+    // be reorganized away, so seed at the finalized head and replay from there.
+    let ahead_dir = dir.with_extension("ahead");
+    let settings = EngineSettings {
+        root: &ahead_dir,
+        ..settings
+    };
+    let engine = Engine::open(make_venue(), &source, &settings, 240)
+        .await
+        .unwrap();
+    assert_eq!(last_seed_block.load(Ordering::SeqCst), 230);
+    assert_eq!(engine.next_block(), 231);
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&ahead_dir);
     server.abort();
 }
