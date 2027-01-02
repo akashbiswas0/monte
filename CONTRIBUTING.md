@@ -57,8 +57,8 @@ Run `nix flake update` to bump nixpkgs and the toolchain sources; change the Rus
 Before opening a pull request, run **both** the Rust and Python test suites, regardless of which language your change touches:
 
 ```sh
-cargo test --workspace
-python -m unittest discover -s tests
+scripts/test_rust.sh
+scripts/test_python.sh
 ```
 
 Why both? The Python signal sampling and strategy simulation tests compile and run the Rust `recorder` and `signal_sampling` binaries, so a Rust-only change can break Python fixture tests.
@@ -66,7 +66,9 @@ Why both? The Python signal sampling and strategy simulation tests compile and r
 - Keep `MONTE_CARGO_PROFILE` unset (`dev`) when running tests so overflow checks and `debug_assert!`s stay active.
 - Or run `./scripts/test.sh` to execute the full CI-equivalent suite (Rust tests, profiling feature check, deterministic live-bot simulation tests, prebuilt Python tests, JS tests, and docs link check).
 - Changes that touch only Markdown (`*.md`) or non-doctest comments can skip running the suites locally (CI still runs them).
-- CI runs `cargo nextest run --workspace --locked`, doctests, `--features profiling` checks, deterministic live-bot `simulation_test`, the full Python and JS suites, docs link checks, and `cargo deny check advisories bans sources` on every pull request (see [.github/workflows/tests.yml](.github/workflows/tests.yml) and [.github/workflows/advisories.yml](.github/workflows/advisories.yml)).
+- Run `cargo fmt --all` before committing Rust changes; CI fails on unformatted code.
+- To skip formatting-only commits in `git blame`, run `git config blame.ignoreRevsFile .git-blame-ignore-revs` once. GitHub does this automatically.
+- CI runs `cargo fmt --all -- --check`, `cargo nextest run --workspace --locked`, doctests, `--features profiling` checks, deterministic live-bot `simulation_test`, the full Python and JS suites, docs link checks, and `cargo deny check advisories bans sources` on every pull request (see [.github/workflows/tests.yml](.github/workflows/tests.yml) and [.github/workflows/advisories.yml](.github/workflows/advisories.yml)).
 
 ---
 
@@ -90,6 +92,7 @@ We maintain detailed checklists in [AGENTS.md](AGENTS.md) for the most common ex
 - **New Signal:** Add a signal sampling test (≥ 200 rows) with best bid/ask context and trade impulses. See [Writing a New Signal](docs/core-workflow/writing-a-new-signal.md) and the [adding-a-signal skill](skills/adding-a-signal/SKILL.md).
 - **New Market Data Source:** Read [docs/architecture/recording.md](docs/architecture/recording.md) first and follow [docs/checklists/new-market-data-source.md](docs/checklists/new-market-data-source.md) (and see `skills/adding-a-market-data-source/`). To record or use Pyth Pro prices, see `skills/using-pyth-pro-market-data/`. Recorders must align to 15-minute UTC windows (`SEGMENT_SECONDS=900`), announce segments to `MARKET_DATA_SEGMENT_SPOOL`, publish via `LiveBatcher`, and register in `BASE_UNIT_VENUES` or `CONTRACT_SIZED_VENUES`.
 - **New Trading Venue:** Follow [docs/checklists/new-trading-venue.md](docs/checklists/new-trading-venue.md): record the venue first, measure and configure its simulator queue model before enabling live trading, wire venue capabilities and default fees, time every request (`WorkerOutput::time`), test against a fake venue, and document it under `docs/venues/order-entry/`.
+- **Venue Logic Changes:** Follow [docs/checklists/changing-venue-logic.md](docs/checklists/changing-venue-logic.md): back any claim about what a venue does with its docs, recorded data, or a real observation, and fix general problems in shared code.
 - **Performance Optimizations:** Follow [docs/checklists/performance-optimization.md](docs/checklists/performance-optimization.md): profile the target fixture(s) before and after with identical commands/data/build mode, and include the before/after numbers in your PR description.
 
 ---

@@ -87,7 +87,7 @@ Each instrument ID follows the form `PENDLE.<chain_id>.<PT|YT>_<ASSET>_<DDMMMYYY
 - Seeding runs 2 concurrent `eth_call`s per unique `(market_address, router_address)` (`market.readState(router)` and `yt.pyIndexCurrent()`), deduplicated across paired `PT`/`YT` instruments:
   - Bounded backfill: at the block before `START_BLOCK`.
   - Live resume: at each instrument's newest archived snapshot block.
-  - Fresh live start: at the finalized head.
+  - Fresh live start (nothing archived): at the block before `START_BLOCK`, or at the block before the finalized head when `START_BLOCK` is unset. If the block before `START_BLOCK` is not finalized yet, at the finalized head. Every configured pool must already exist and be initialized at the seed block, or the recorder refuses to start. An old `START_BLOCK` needs an RPC that serves state that far back.
 - Replay seeds from the newest archived `PendlePoolSnapshot` at or before start and refuses to replay events with no preceding snapshot.
 
 ### Verification against the chain
@@ -342,7 +342,7 @@ Shared on-chain recorder setup: [On-chain Venue Recording](../../operations/reco
   | Plasma | `9745` | `0x84a240fa784e7f03cb99ba3716065961c5d0d531` | `V5` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `PLASMA_RPC_URL` (`https://rpc.plasma.to`) | `PLASMA_RPC_WEBSOCKET_URL` (none) |
   | Arbitrum One | `42161` | `0x49f2f7002669e0e4425fa0203975625ab4af3143` | `V5`, `V4`, `V3`, `V1` | `0x888888888889758f76e7103c6cbf23abbf58f946` | `ARBITRUM_RPC_URL` (`https://arb1.arbitrum.io/rpc`) | `ARBITRUM_RPC_WEBSOCKET_URL` (none) |
 
-  Public endpoints that prune historical state ahead of `finalized` (such as Ethereum or Robinhood Chain) require pointing `<CHAIN>_RPC_URL` at an archive RPC for `pendle_recorder` seeding, verification, and backfills. HyperEVM's public endpoint serves only its newest state, so it can start a live recording but not resume or backfill one.
+  Public endpoints that prune historical state ahead of `finalized` (such as Ethereum or Robinhood Chain), or answer for past blocks with their newest state (HyperEVM), require pointing `<CHAIN>_RPC_URL` at an archive RPC for `pendle_recorder` seeding, verification, and backfills.
 
   In follow mode `pendle_recorder` also accepts the shared event-stream variables `ONCHAIN_EVENT_STREAM_URL` and `ONCHAIN_EVENT_STREAM_READ_TIMEOUT_SECS`; see [Chain Event Stream Integration](../../operations/recorder-setup/chain-event-stream.md).
 

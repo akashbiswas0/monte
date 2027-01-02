@@ -241,19 +241,6 @@ async fn finalized_after_takes_every_notification_already_waiting() {
     );
 }
 
-#[tokio::test]
-async fn polling_outlasts_a_node_without_the_finalized_block_yet() {
-    let http_url = crate::onchain::test_chain::serve_answers(vec![
-        json!({"error": {"code": -32603, "message": "invalid block height: 101"}}),
-        json!({"result": {"number": "0x65", "hash": "0xhash101"}}),
-    ])
-    .await;
-    let rpc = EvmRpcClient::new(http_url, None, 5).unwrap();
-    let mut tracker = MonadBlockTracker::new(rpc, "test");
-    let finalized = tracker.finalized_after(100).await;
-    assert!(matches!(finalized, Ok(101)), "{finalized:?}");
-}
-
 /// Live check against `RPC_URL` and `RPC_WEBSOCKET_URL`:
 /// `cargo test -p monte-market-data live_tracker -- --ignored`.
 #[tokio::test]

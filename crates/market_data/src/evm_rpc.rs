@@ -297,8 +297,9 @@ impl EvmRpcClient {
 
     /// Number and hash of the chain's latest finalized block.
     pub async fn finalized_head(&self) -> Result<(u64, String)> {
-        let request = || self.rpc::<RpcHead>("eth_getBlockByNumber", json!(["finalized", false]));
-        let block = retry_state_lag(request, &STATE_LAG_DELAYS).await?;
+        let block: RpcHead = self
+            .rpc("eth_getBlockByNumber", json!(["finalized", false]))
+            .await?;
         Ok((parse_hex_u64(&block.number)?, block.hash))
     }
 
@@ -610,28 +611,6 @@ mod tests {
 
         assert_eq!(result, "0x2a");
         assert_eq!(served.load(Ordering::SeqCst), 3, "both 5xx retried");
-    }
-
-    #[tokio::test]
-    async fn a_failed_request_does_not_skip_the_past_state_check() {
-        use crate::onchain::test_chain::serve_answers;
-        let error = |code: i64, message: &str| json!({"error": {"code": code, "message": message}});
-        let newest = json!({"result": format!("0x{:064x}", 110)});
-        for (answers, expected) in [
-            (
-                vec![
-                    error(-32603, "invalid block height: 100"),
-                    newest,
-                    json!({"result": {"timestamp": "0x64"}}),
-                ],
-                "newest state",
-            ),
-            (vec![error(-32005, "rate limited")], "rate limited"),
-        ] {
-            let client = EvmRpcClient::new(serve_answers(answers).await, None, 5).unwrap();
-            let error = client.ensure_past_state(100).await.unwrap_err();
-            assert!(error.to_string().contains(expected), "{error}");
-        }
     }
 
     /// A 4xx is the request's own fault and would fail the same way forever.

@@ -30,6 +30,9 @@ const DEPTH: u16 = 100;
 /// Arcus allows 100 subscriptions per connection. Each market holds two and
 /// takes a third while its book seeds or refills.
 const MAX_MARKETS: usize = 33;
+/// Arcus allows 1,000 messages a minute per IP address. The rest is for pings,
+/// hot-added markets, and whatever a previous process just sent.
+const MESSAGES_PER_MINUTE: usize = 800;
 
 async fn config() -> Result<ObuConfig> {
     let common = CommonObuEnv::from_env(
@@ -161,7 +164,9 @@ fn book(frame: &Frame, kind: WindowedKind) -> Result<ParsedMessage<ArcusTradeExt
         eprintln!("Arcus {pair} has no book: it may be OFFLINE");
         return Ok(ParsedMessage::Control);
     };
-    let global_seq = book.global_sequence_id.context("missing globalSequenceId")?;
+    let global_seq = book
+        .global_sequence_id
+        .context("missing globalSequenceId")?;
     ensure!(
         market_seq >= 0 && global_seq > 0,
         "invalid Arcus {pair} sequence {market_seq}/{global_seq}"
@@ -228,8 +233,14 @@ fn images(market: &str, kind: WindowedKind) -> ParsedMessage<ArcusTradeExtra> {
 /// already is as requested.
 fn images_unchanged(error: &str) -> Option<(&str, WindowedKind)> {
     [
-        ("Not subscribed to l2Orderbook:", WindowedKind::ImagesStopped),
-        ("Already subscribed to l2Orderbook:", WindowedKind::ImagesStarted),
+        (
+            "Not subscribed to l2Orderbook:",
+            WindowedKind::ImagesStopped,
+        ),
+        (
+            "Already subscribed to l2Orderbook:",
+            WindowedKind::ImagesStarted,
+        ),
     ]
     .into_iter()
     .find_map(|(prefix, kind)| Some((error.strip_prefix(prefix)?, kind)))
@@ -238,7 +249,10 @@ fn images_unchanged(error: &str) -> Option<(&str, WindowedKind)> {
 fn subject<'a>(frame: &Frame<'a>) -> Result<(&'a str, &'a str)> {
     Ok((
         frame.id.context("Arcus frame without a market")?,
-        frame.contents.context("Arcus frame without contents")?.get(),
+        frame
+            .contents
+            .context("Arcus frame without contents")?
+            .get(),
     ))
 }
 
@@ -261,6 +275,7 @@ impl SequencedObuVenue for Arcus {
     // `trades` sends no history on subscribe.
     const FILTER_SUBSCRIPTION_HISTORY: bool = false;
     const MAX_MARKETS: usize = MAX_MARKETS;
+    const MESSAGES_PER_MINUTE: usize = MESSAGES_PER_MINUTE;
     const LABEL: &'static str = "Arcus";
     const VENUE_ID: &'static str = arcus::VENUE;
     const EXCHANGE_KEY: &'static str = "arcus";
@@ -314,6 +329,10 @@ impl SequencedObuVenue for Arcus {
 
     fn ping_message(_: &str, _: &mut u64) -> Value {
         json!({"type": "ping"})
+    }
+
+    fn is_rate_limit(error: &str) -> bool {
+        error.contains("Message rate limit exceeded")
     }
 
     fn parse_message(text: &str) -> Result<ParsedMessage<ArcusTradeExtra>> {

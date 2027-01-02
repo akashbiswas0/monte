@@ -14,11 +14,11 @@ use super::{Kuru2Config, Kuru2Market};
 use crate::evm_rpc::{EvmRpcClient, RpcLog};
 use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
-    SeedBlock, block_is_recent_for_verify,
+    SeedBlock, SeedTarget, block_is_recent_for_verify,
 };
-use monte_engine::MarketDataUpdate;
 use anyhow::{Context, Result};
 use apache_avro::types::Value as AvroValue;
+use monte_engine::MarketDataUpdate;
 use serde_json::{Value as JsonValue, json};
 use std::path::Path;
 
@@ -177,8 +177,11 @@ impl OnchainVenue for Kuru2Venue {
         }
     }
 
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<Kuru2State>>> {
-        let target_ns = at.map_or(i64::MAX, |at| at.timestamp_ns);
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>) -> Result<Option<Seed<Kuru2State>>> {
+        let target_ns = match target {
+            SeedTarget::At(at) => at.timestamp_ns,
+            SeedTarget::ResumeOr(_) => i64::MAX,
+        };
         recover(root, &self.config.markets, target_ns)
     }
 
@@ -279,7 +282,11 @@ impl OnchainVenue for Kuru2Venue {
     /// Compare the top of each book with `getL2Book`. The book cannot be
     /// repaired from an aggregate view, so a difference is reported, loudly,
     /// rather than fixed; a failed check never stops recording.
-    async fn verify(&self, state: &mut Kuru2State, at: &BlockRef) -> Result<super::super::onchain::VerifyOutcome> {
+    async fn verify(
+        &self,
+        state: &mut Kuru2State,
+        at: &BlockRef,
+    ) -> Result<super::super::onchain::VerifyOutcome> {
         if !block_is_recent_for_verify(at) {
             return Ok(Default::default());
         }
@@ -294,11 +301,11 @@ impl OnchainVenue for Kuru2Venue {
                 Ok(chain) => {
                     let local = book.top_levels(VERIFY_LEVELS);
                     if local != chain {
-                        eprintln!(
-                            "KURU2 {}: book differs from getL2Book after block {}: \
-                             local {local:?}, chain {chain:?}",
-                            market.symbol, at.number
+                        let detail = format!(
+                            "differs from getL2Book after block {}: local {local:?}, chain {chain:?}",
+                            at.number
                         );
+                        crate::events::book_unrepaired(ROOT_DIR, &market.symbol, &detail);
                     }
                 }
                 Err(error) => eprintln!(

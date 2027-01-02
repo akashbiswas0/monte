@@ -17,9 +17,7 @@ pub(crate) use updates::{
 use super::Category;
 use super::units::OrderUnits;
 use crate::worker::{Stamp, VenueEvent};
-use monte_core::{
-    InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp,
-};
+use monte_core::{InstrumentId, InternalOrderId, OrderType, Side, TimeInForce, Timestamp};
 use monte_execution::{
     CancelOrderRequest, ExecutionError, FundingPayment, OrderEvent, RejectReason,
     SubmitOrderRequest,
@@ -119,7 +117,8 @@ pub(crate) struct BybitOrders {
     initial_position: f64,
     /// Cumulative signed position delta from fills we have applied:
     /// - linear: `+qty` on Buy, `-qty` on Sell
-    /// - spot: `+(qty - base_fee)` on Buy, `-qty` on Sell (when Buy fee is in base coin)
+    /// - spot: `+(qty - base_fee)` on Buy, `-(qty + base_fee)` on Sell (`base_fee`
+    ///   is the fee charged in base coin, negative for a rebate)
     pub(super) position_delta: f64,
     /// Funding settled and not yet reported to the strategy.
     pub(super) funding: Vec<FundingPayment>,
@@ -379,10 +378,8 @@ impl BybitOrders {
         let mut events = Vec::new();
         let mut local_closed = Vec::new();
         let mut remote_ids = Vec::new();
-        let requested_ids: BTreeSet<&InternalOrderId> = requests
-            .iter()
-            .map(|req| &req.internal_order_id)
-            .collect();
+        let requested_ids: BTreeSet<&InternalOrderId> =
+            requests.iter().map(|req| &req.internal_order_id).collect();
         for order in self.orders.values_mut() {
             if !requested_ids.contains(order.live.id()) {
                 // A queued IOC has no shutdown cancel. Drop it before flush,
@@ -420,9 +417,12 @@ impl BybitOrders {
         }
         // Drop any queued submits and individual cancels superseded by cancel-all.
         self.queued_submits.clear();
-        self.queued_cancels.retain(|cancel| !requested_ids.contains(&cancel.internal_order_id));
+        self.queued_cancels
+            .retain(|cancel| !requested_ids.contains(&cancel.internal_order_id));
         for id in requested_ids {
-            if !self.orders.contains_key(id) && !events.iter().any(|e| e.event.internal_order_id() == id) {
+            if !self.orders.contains_key(id)
+                && !events.iter().any(|e| e.event.internal_order_id() == id)
+            {
                 events.push(VenueEvent::local(OrderEvent::CancelRejected {
                     timestamp: now,
                     internal_order_id: (*id).clone(),
@@ -544,7 +544,10 @@ impl BybitOrders {
                 Value::String(self.units.category.as_str().to_owned()),
             );
         }
-        obj.insert("symbol".to_owned(), Value::String(self.units.symbol.clone()));
+        obj.insert(
+            "symbol".to_owned(),
+            Value::String(self.units.symbol.clone()),
+        );
         obj.insert(
             "side".to_owned(),
             Value::String(bybit_side(item.side).to_owned()),
@@ -634,7 +637,10 @@ impl BybitOrders {
                 Value::String(self.units.category.as_str().to_owned()),
             );
         }
-        obj.insert("symbol".to_owned(), Value::String(self.units.symbol.clone()));
+        obj.insert(
+            "symbol".to_owned(),
+            Value::String(self.units.symbol.clone()),
+        );
         if let Some(order_id) = &item.order_id {
             obj.insert("orderId".to_owned(), Value::String(order_id.clone()));
         } else {

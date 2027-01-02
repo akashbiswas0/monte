@@ -185,27 +185,6 @@ impl FakeChain {
     }
 }
 
-/// Serve `answers` in order, one per request; returns the URL.
-pub(crate) async fn serve_answers(answers: Vec<JsonValue>) -> String {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let http = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", http.local_addr().unwrap());
-    tokio::spawn(async move {
-        for answer in answers {
-            let (mut stream, _) = http.accept().await.unwrap();
-            let mut request = vec![0u8; 4096];
-            let _ = stream.read(&mut request).await.unwrap();
-            let body = answer.to_string();
-            let response = format!(
-                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.write_all(response.as_bytes()).await.unwrap();
-        }
-    });
-    url
-}
-
 /// Hex return data of `words`.
 pub(crate) fn words(values: &[u128]) -> String {
     format!(

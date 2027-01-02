@@ -1,7 +1,7 @@
 use smallvec::SmallVec;
 
-/// The fills an order has had, sorted. Filled orders are kept for the whole
-/// run and most have a single fill, which is held inline: a `BTreeSet` would
+/// The fills an order has had, sorted. Live, filled orders are kept for the
+/// whole run, and most have a single fill, which is held inline: a `BTreeSet` would
 /// allocate a node with room for eleven.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FillIds(SmallVec<[Box<str>; 1]>);
@@ -35,6 +35,9 @@ mod tests {
         }
         assert!(["a", "b", "c"].iter().all(|id| ids.contains(id)));
         assert!(!ids.contains("d"));
-        assert_eq!(ids.0.iter().map(|id| &**id).collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(
+            ids.0.iter().map(|id| &**id).collect::<Vec<_>>(),
+            ["a", "b", "c"]
+        );
     }
 }
