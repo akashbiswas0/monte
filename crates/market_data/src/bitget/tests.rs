@@ -167,6 +167,7 @@ fn lost_connections_reconnect_in_process() {
     let second = frames([book(1006, 1005), book(2000, 0), book(2001, 2000)]);
     let scripts = vec![(first, Hangup::Away), (second, Hangup::Drop)];
     let socket = runtime.block_on(reconnecting_socket(1, Pace::Now, scripts));
+    let recording = crate::events::recording::Recording::start();
     let result = record(&socket.url, "3", &mut |root| {
         let rows = reconnect_books(&root.join("market_data/bitget/spot/events/BTCUSDT"));
         let first = ["Snapshot [50000.0]", "L2Update []", "Snapshot []"];
@@ -179,6 +180,7 @@ fn lost_connections_reconnect_in_process() {
         assert_eq!(rows, [first.as_slice(), second.as_slice()].concat());
     });
     assert_gave_up(result, &socket, 3, "failed to connect");
+    recording.assert_reconnected("spot");
 
     let arg = json!({"instType": "SPOT", "topic": "books50", "symbol": "BTCUSDT"});
     let mut control = frames([json!({"event": "subscribe", "arg": arg})]);
@@ -563,8 +565,14 @@ fn venue_error_frame_exits_the_recorder() {
 
 #[test]
 fn parse_message_handles_pong_control_frame() {
-    assert!(matches!(parse_message("pong").unwrap(), ParsedMessage::Control));
-    assert!(matches!(parse_message("ping").unwrap(), ParsedMessage::Control));
+    assert!(matches!(
+        parse_message("pong").unwrap(),
+        ParsedMessage::Control
+    ));
+    assert!(matches!(
+        parse_message("ping").unwrap(),
+        ParsedMessage::Control
+    ));
 }
 
 #[test]
@@ -722,9 +730,9 @@ fn arbitrates_books1_and_books5_over_books50() {
                 MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(_))
             ));
             match &updates[1].payload {
-                MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(
-                    batch,
-                )) => {
+                MarketDataUpdatePayload::Level(
+                    monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
+                ) => {
                     assert_eq!(batch.updates.len(), 3);
                     assert!(batch.updates.iter().any(|u| {
                         u.side == Side::Buy && u.price == 50000.0 && u.qty_after == 0.0
@@ -739,9 +747,9 @@ fn arbitrates_books1_and_books5_over_books50() {
                 other => panic!("expected books1 L2Update, got {other:?}"),
             }
             match &updates[2].payload {
-                MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(
-                    batch,
-                )) => {
+                MarketDataUpdatePayload::Level(
+                    monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
+                ) => {
                     assert_eq!(batch.updates.len(), 2);
                     assert!(batch.updates.iter().any(|u| {
                         u.side == Side::Buy && u.price == 49998.0 && u.qty_after == 4.5
@@ -784,7 +792,11 @@ fn a_trade_books1_already_showed_leaves_the_book_alone() {
         }],
         "ts": now_ms
     });
-    let frames = vec![book("books50", 100, "2.0"), book("books1", 102, "0.5"), trade];
+    let frames = vec![
+        book("books50", 100, "2.0"),
+        book("books1", 102, "0.5"),
+        trade,
+    ];
     let socket = runtime.block_on(scripted_socket(1, frames));
     with_bitget(
         &runtime,
@@ -917,9 +929,9 @@ fn records_sbe_books1_over_books50_and_public_trades() {
                 MarketDataUpdatePayload::Snapshot(SnapshotUpdate::BookSnapshot(_))
             ));
             match &updates[1].payload {
-                MarketDataUpdatePayload::Level(monte_engine::LevelUpdate::MultiLevelBookUpdate(
-                    batch,
-                )) => {
+                MarketDataUpdatePayload::Level(
+                    monte_engine::LevelUpdate::MultiLevelBookUpdate(batch),
+                ) => {
                     assert_eq!(batch.updates.len(), 3);
                     assert!(batch.updates.iter().any(|u| {
                         u.side == Side::Buy && u.price == 50000.0 && u.qty_after == 0.0

@@ -15,7 +15,9 @@ mod idle_cases;
 mod lookahead;
 mod maker_rewards;
 mod order_instruments;
+mod order_quota;
 mod output;
+mod pnl_periods;
 mod profile;
 mod records;
 mod run;
@@ -60,12 +62,13 @@ fn run_cli_inner(
     registry: &SignalRegistry,
     extension: Option<ExtensionBuildInfo<'_>>,
 ) -> Result<()> {
+    monte_core::logging::init();
     let args = CliArgs::parse(args)?;
     #[cfg(not(feature = "profiling"))]
     if args.profile {
         anyhow::bail!("--profile requires building strategy_simulation with --features profiling");
     }
-    eprintln!(
+    tracing::info!(
         "{}",
         startup_line_with_extension("strategy_simulation", env!("MONTE_GIT_COMMIT"), extension)
     );

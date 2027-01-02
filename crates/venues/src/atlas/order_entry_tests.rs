@@ -376,6 +376,7 @@ fn refusals_map_to_reasons() {
         (-20015, RejectKind::UnknownOutcome, "not_sent"),
         (33, RejectKind::LocalCheck, "invalid_order"),
         (-10022, RejectKind::LocalCheck, "invalid_order"),
+        (-10023, RejectKind::Expected, "post_only_mode"),
         (61, RejectKind::Unexpected, "venue_error"),
         (21, RejectKind::Unexpected, "venue_error"),
     ];
@@ -456,6 +457,7 @@ fn an_unrecognised_error_code_leaves_the_outcome_unknown() {
     }
     for code in [
         40, 55, 176, 42, 43, 44, 59, 65, -20001, -20015, 33, -10022, 61, 21, 290, -32602, -10013,
+        53, 54, 69, -10023,
     ] {
         assert!(!super::orders::outcome_unknown(code), "{code}");
     }
@@ -1446,10 +1448,7 @@ fn a_lost_placement_leaves_time_to_confirm_the_position() {
     sockets.expect_write();
     api.results(
         "atlas.getPositions",
-        vec![
-            json!([]),
-            json!([{"marketId": MARKET_ID, "size": "0.5"}]),
-        ],
+        vec![json!([]), json!([{"marketId": MARKET_ID, "size": "0.5"}])],
     );
     sockets.close_trading();
     sockets.expect_subscribe();
@@ -1676,10 +1675,7 @@ fn startup_refuses_another_writers_order_on_same_market() {
         ],
     );
     let error = spawn(live_config(&sockets, &api)).err().unwrap();
-    assert!(
-        error.to_string().contains("another writer"),
-        "{error}"
-    );
+    assert!(error.to_string().contains("another writer"), "{error}");
     // Our own order (seq 11) was cancelled first; the foreign order (seq 12) was not.
     let cancel = api.expect("/seq/tx");
     let envelope = envelope_of(&cancel.body);
@@ -1786,10 +1782,7 @@ fn a_lost_placement_recorded_rejected_is_settled_rejected() {
             .settle_lost_placement(&"o1".into(), Some(&record), NOW)
             .unwrap(),
     );
-    assert!(matches!(
-        events.as_slice(),
-        [OrderEvent::Rejected { .. }]
-    ));
+    assert!(matches!(events.as_slice(), [OrderEvent::Rejected { .. }]));
     assert!(!orders.has_open_orders());
 }
 

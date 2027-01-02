@@ -18,8 +18,7 @@ mod prepare;
 pub use prepare::*;
 
 /// Standard age threshold after which arriving data marks a feed stale (30 s).
-pub const DEFAULT_STALE_FEED_AGE_NS: u64 =
-    (DEFAULT_STALE_FEED_AGE_SECONDS as u64) * 1_000_000_000;
+pub const DEFAULT_STALE_FEED_AGE_NS: u64 = (DEFAULT_STALE_FEED_AGE_SECONDS as u64) * 1_000_000_000;
 
 /// Age threshold under which a stale feed becomes fresh again (2 s), so a
 /// recorder working through a backlog stays stale until it has caught up.
@@ -160,6 +159,7 @@ pub fn independent_depth(instrument: &InstrumentId) -> bool {
             | SourceExchange::Arcus
             | SourceExchange::Aster
             | SourceExchange::Bullet
+            | SourceExchange::Bulk
             | SourceExchange::Gum
     )
 }
@@ -493,6 +493,11 @@ impl FeedSequences {
         }
     }
 
+    /// Whether a skipped sequence still holds `instrument`.
+    pub fn holds_for_gap(&self, instrument: &InstrumentId) -> bool {
+        (self.feeds.get(instrument)).is_some_and(|tracked| tracked.hold_until_ns.is_some())
+    }
+
     /// Forget sequence history for `instrument` so the next envelope starts a
     /// fresh sequence baseline (used on deliberate backlog resynchronization).
     pub fn reset_instrument(&mut self, instrument: &InstrumentId) {
@@ -573,10 +578,7 @@ struct HeardFeed {
 }
 
 impl FeedSilence {
-    pub fn new(
-        age_policy: FeedAgePolicy,
-        explicit_limits_ns: BTreeMap<InstrumentId, u64>,
-    ) -> Self {
+    pub fn new(age_policy: FeedAgePolicy, explicit_limits_ns: BTreeMap<InstrumentId, u64>) -> Self {
         Self {
             age_policy,
             explicit_limits_ns,
@@ -685,8 +687,7 @@ impl FeedSilence {
         // subscriber. Only depth may reset it or advance the watermark
         // used to check a delayed image's age.
         let tracks_depth = tracks_depth_freshness(market_data, instrument);
-        let without_depth =
-            tracks_depth && !packet.is_some_and(|p| p.updates_book_for(instrument));
+        let without_depth = tracks_depth && !packet.is_some_and(|p| p.updates_book_for(instrument));
         if packet.is_some_and(|packet| is_unexpected_snapshot(packet, market_data)) {
             if let Some(feed) = self.feeds.get_mut(instrument) {
                 feed.last_packet_order = PacketTimeOrder::New;
@@ -710,23 +711,22 @@ impl FeedSilence {
                 feed.last_packet_ts_ns = None;
             }
             // A join or recovery image can arrive long after the depth it
-            // describes. The Arcus and Bullet recorders leave their minute
+            // describes. The Arcus, BULK and Bullet recorders leave their minute
             // images untagged so that a valid feed applies them, so any of
             // their snapshots may be one. Only the remaining silence interval is available.
             let use_depth_time = tracks_depth
                 && (feed.last_packet_ts_ns.is_none()
                     || packet.is_some_and(|packet| {
-                        packet
-                            .updates()
-                            .iter()
-                            .any(|update| {
-                                update.is_recorder_book_snapshot()
-                                    || (update.as_book_snapshot().is_some()
-                                        && matches!(
-                                            SourceExchange::from_instrument(instrument),
-                                            SourceExchange::Arcus | SourceExchange::Bullet
-                                        ))
-                            })
+                        packet.updates().iter().any(|update| {
+                            update.is_recorder_book_snapshot()
+                                || (update.as_book_snapshot().is_some()
+                                    && matches!(
+                                        SourceExchange::from_instrument(instrument),
+                                        SourceExchange::Arcus
+                                            | SourceExchange::Bulk
+                                            | SourceExchange::Bullet
+                                    ))
+                        })
                     }));
             if let Some(ts) = packet_ts_ns {
                 if let Some(prev) = feed.last_packet_ts_ns {
@@ -927,7 +927,8 @@ impl LiveFeedHealth {
         let event = self
             .sequences
             .observe(market_data, meta, now_ns, self.gap_hold_ns);
-        self.silence.heard_envelope(market_data, meta, packet, now_ns);
+        self.silence
+            .heard_envelope(market_data, meta, packet, now_ns);
         event
     }
 

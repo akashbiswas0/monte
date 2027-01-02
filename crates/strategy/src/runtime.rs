@@ -240,6 +240,13 @@ impl GlobalPositionProjector {
         }
     }
 
+    /// The instrument whose units output `index` is in.
+    fn output_instrument(&self, index: usize) -> Option<&InstrumentId> {
+        match self {
+            Self::Linear(projector) => projector.instruments.get(index),
+        }
+    }
+
     pub fn project(&self, positions: &BTreeMap<InstrumentId, f64>) -> Vec<f64> {
         match self {
             Self::Linear(projector) => projector.project(positions),
@@ -264,7 +271,8 @@ pub struct StrategyRuntime {
     global_position_projectors: BTreeMap<String, GlobalPositionProjector>,
     pub(crate) max_order_price_deviation_bps: BTreeMap<InstrumentId, f64>,
     pub(crate) feeds_show_own_orders: bool,
-    pub(crate) own_venue_book_orders: Option<BTreeMap<InstrumentId, monte_signals::OwnRestingOrders>>,
+    pub(crate) own_venue_book_orders:
+        Option<BTreeMap<InstrumentId, monte_signals::OwnRestingOrders>>,
     /// Venues whose submits the rate-limit backoff mutes, which the engine
     /// sets before each cycle's Actors run.
     pub(crate) submit_muted_venues: BTreeSet<String>,
@@ -296,6 +304,10 @@ pub struct RuntimeBuildOptions {
     pub feeds_show_own_orders: bool,
     /// The exchange simulator fixes a modify's total quantity when it is sent.
     pub modify_total_fixed_at_intent: bool,
+    /// Whether the order manager drops filled orders after a while. Live it
+    /// keeps them, to recognize a fill the venue reports again; the exchange
+    /// simulator reports each once.
+    pub prunes_filled_orders: bool,
 }
 
 impl RuntimeBuildOptions {
@@ -312,14 +324,16 @@ impl RuntimeBuildOptions {
             starting_positions: BTreeMap::new(),
             feeds_show_own_orders: false,
             modify_total_fixed_at_intent: false,
+            prunes_filled_orders: false,
         }
     }
 
-    /// Both replay and live simulation use public books and fix a modify's
-    /// total quantity when the strategy sends it.
+    /// Both replay and live simulation use public books, fix a modify's total
+    /// quantity when the strategy sends it, and drop filled orders.
     pub fn with_simulated_execution(mut self) -> Self {
         self.feeds_show_own_orders = false;
         self.modify_total_fixed_at_intent = true;
+        self.prunes_filled_orders = true;
         self
     }
 
@@ -612,7 +626,11 @@ impl StrategyRuntime {
     /// To keep marked PnL unchanged, the caller must also offset the change
     /// in position value in `state.quote_pnl` at its reconciliation mark.
     /// Returns false without changing inventory if the quantity is not finite.
-    pub fn set_position_for_instrument(&mut self, instrument: &InstrumentId, position: f64) -> bool {
+    pub fn set_position_for_instrument(
+        &mut self,
+        instrument: &InstrumentId,
+        position: f64,
+    ) -> bool {
         if !position.is_finite() {
             return false;
         }
@@ -1167,9 +1185,10 @@ impl StrategyRuntime {
         if let OrderIntent::SubmitLimit { instrument, .. }
         | OrderIntent::SubmitIoc { instrument, .. }
         | OrderIntent::ModifyLimit { instrument, .. } = &intent
-            && self.actors.iter().any(|slot| {
-                &slot.instrument == instrument && slot.order_reference_price.is_some()
-            })
+            && self
+                .actors
+                .iter()
+                .any(|slot| &slot.instrument == instrument && slot.order_reference_price.is_some())
         {
             return self.cancel_blocked_replacement(intent);
         }
@@ -1565,7 +1584,30 @@ fn build_actor_slot(
                 .with_levels(num_levels, level_spacing),
             )
         }
-        ActorConfig::Aggressor(_) => Box::new(monte_actors::Aggressor::new(params)),
+        ActorConfig::Aggressor(aggressor) => {
+            if aggressor.global_reduce_only {
+                let Some((projector, index)) = &global_projector_ref else {
+                    return Err(StrategyBuildError::InvalidField {
+                        owner,
+                        field: "global_reduce_only",
+                        message: "requires global_position_projector".to_owned(),
+                    });
+                };
+                // The global position is an order size here, so it must be in
+                // this instrument's units.
+                if global_projectors[projector].output_instrument(*index) != Some(&instrument) {
+                    return Err(StrategyBuildError::InvalidField {
+                        owner,
+                        field: "global_position_projector_output_index",
+                        message: format!("must be {instrument}'s output with global_reduce_only"),
+                    });
+                }
+            }
+            Box::new(
+                monte_actors::Aggressor::new(params)
+                    .with_global_reduce_only(aggressor.global_reduce_only),
+            )
+        }
     };
 
     let mut slot = ActorSlot::new(actor, valuation, instrument, tick_size)
@@ -1705,9 +1747,7 @@ fn iteration_limits(
     if !(extra >= 0.0) {
         return Err(invalid(widen, "must be non-negative"));
     }
-    Ok(monte_actors::IterationLimits::quoter(
-        full_at, limit, extra,
-    ))
+    Ok(monte_actors::IterationLimits::quoter(full_at, limit, extra))
 }
 
 fn projector_owner(config: &GlobalPositionProjectorConfig, index: usize) -> String {
