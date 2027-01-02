@@ -140,11 +140,11 @@ settings (such as `size_decimals`) are separate, and are part of each venue's
 ## Where the current values came from
 
 The file lists every contract-sized perpetual these venues offered on
-2026-12-07, not only the ones being recorded, so a recorder can start on any of
-them. A contract listed later needs an entry first.
+2026-12-07 or 2027-01-02, not only the ones being recorded, so a recorder can
+start on any of them. A contract listed later needs an entry first.
 
 | Venue | Entries | Source |
 | --- | --- | --- |
-| Gate | 1,033 | Linear (`type == "direct"`) contracts in the [futures contracts API](https://api.gateio.ws/api/v4/futures/usdt/contracts). Five are left out because their names aren't all uppercase ASCII letters and digits, such as `牛逼_USDT`. |
-| KuCoin | 729 | Linear (`contractType == "0"`, `isInverse == false`, `settlementCurrency == quoteCurrency`) contracts in the [futures instrument API](https://api.kucoin.com/api/ua/v1/market/instrument?tradeType=FUTURES), settled in USDT or USDC. |
-| OKX | 544 | Live linear swaps with a `ctMult` of 1 in the [instruments API](https://www.okx.com/api/v5/public/instruments?instType=SWAP), all settled in USDT. |
+| Gate | 1,045 | Linear (`type == "direct"`) contracts in the [futures contracts API](https://api.gateio.ws/api/v4/futures/usdt/contracts). Contracts whose names aren't all uppercase ASCII letters and digits are left out, such as `龙虾_USDT`. |
+| KuCoin | 740 | Linear (`contractType == "0"`, `isInverse == false`, `settlementCurrency == quoteCurrency`) contracts in the [futures instrument API](https://api.kucoin.com/api/ua/v1/market/instrument?tradeType=FUTURES), settled in USDT or USDC. |
+| OKX | 559 | Live linear swaps with a `ctMult` of 1 in the [instruments API](https://www.okx.com/api/v5/public/instruments?instType=SWAP), all settled in USDT. |

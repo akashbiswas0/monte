@@ -157,6 +157,9 @@
     "GATE.AMZUUSDTP": {
       "quantity_multiplier": 0.1
     },
+    "GATE.ANDDUSDTP": {
+      "quantity_multiplier": 1
+    },
     "GATE.ANDURILUSDTP": {
       "quantity_multiplier": 0.01
     },
@@ -174,6 +177,9 @@
     },
     "GATE.ANTUSDTP": {
       "quantity_multiplier": 0.01
+    },
+    "GATE.ANUUUSDTP": {
+      "quantity_multiplier": 0.1
     },
     "GATE.APDUSDTP": {
       "quantity_multiplier": 0.01
@@ -393,6 +399,9 @@
     },
     "GATE.BIRBUSDTP": {
       "quantity_multiplier": 10
+    },
+    "GATE.BIRENUSDTP": {
+      "quantity_multiplier": 1
     },
     "GATE.BITOUSDTP": {
       "quantity_multiplier": 1
@@ -772,6 +781,9 @@
     "GATE.CYSUSDTP": {
       "quantity_multiplier": 10
     },
+    "GATE.DAMDUSDTP": {
+      "quantity_multiplier": 1
+    },
     "GATE.DANGOTEUSDTP": {
       "quantity_multiplier": 10
     },
@@ -785,6 +797,9 @@
       "quantity_multiplier": 100
     },
     "GATE.DDOGUSDTP": {
+      "quantity_multiplier": 0.01
+    },
+    "GATE.DEEPSEEKUSDTP": {
       "quantity_multiplier": 0.01
     },
     "GATE.DEEPTECHUSDTP": {
@@ -1315,6 +1330,9 @@
     "GATE.ILMNUSDTP": {
       "quantity_multiplier": 0.01
     },
+    "GATE.ILUVATARUSDTP": {
+      "quantity_multiplier": 1
+    },
     "GATE.ILVUSDTP": {
       "quantity_multiplier": 0.01
     },
@@ -1495,6 +1513,9 @@
     "GATE.KR200USDTP": {
       "quantity_multiplier": 10
     },
+    "GATE.KREUSDTP": {
+      "quantity_multiplier": 0.1
+    },
     "GATE.KSMUSDTP": {
       "quantity_multiplier": 0.1
     },
@@ -1617,6 +1638,9 @@
     },
     "GATE.MAGMAUSDTP": {
       "quantity_multiplier": 10
+    },
+    "GATE.MAGSUSDTP": {
+      "quantity_multiplier": 0.1
     },
     "GATE.MANAUSDTP": {
       "quantity_multiplier": 0.1
@@ -2161,6 +2185,9 @@
     "GATE.RAYUSDTP": {
       "quantity_multiplier": 0.1
     },
+    "GATE.RBLXUSDTP": {
+      "quantity_multiplier": 0.1
+    },
     "GATE.RDDTUSDTP": {
       "quantity_multiplier": 0.01
     },
@@ -2500,6 +2527,9 @@
     "GATE.STRKUSDTP": {
       "quantity_multiplier": 1
     },
+    "GATE.STRNUSDTP": {
+      "quantity_multiplier": 10
+    },
     "GATE.STXUSDTP": {
       "quantity_multiplier": 1
     },
@@ -2665,6 +2695,9 @@
     "GATE.TSLLUSDTP": {
       "quantity_multiplier": 0.1
     },
+    "GATE.TSMCUSDTP": {
+      "quantity_multiplier": 0.1
+    },
     "GATE.TSMUSDTP": {
       "quantity_multiplier": 0.01
     },
@@ -2724,6 +2757,9 @@
     },
     "GATE.UBERUSDTP": {
       "quantity_multiplier": 0.1
+    },
+    "GATE.UBTECHUSDTP": {
+      "quantity_multiplier": 1
     },
     "GATE.UBUSDTP": {
       "quantity_multiplier": 1000
@@ -3148,6 +3184,9 @@
     "KUCOIN.AAVEUSDTP": {
       "quantity_multiplier": 0.01
     },
+    "KUCOIN.ABBVUSDTP": {
+      "quantity_multiplier": 0.01
+    },
     "KUCOIN.ACEUSDTP": {
       "quantity_multiplier": 0.1
     },
@@ -3241,6 +3280,9 @@
     "KUCOIN.AMZNUSDTP": {
       "quantity_multiplier": 0.01
     },
+    "KUCOIN.ANDDUSDTP": {
+      "quantity_multiplier": 1.0
+    },
     "KUCOIN.ANIMEUSDTP": {
       "quantity_multiplier": 10.0
     },
@@ -3249,6 +3291,9 @@
     },
     "KUCOIN.ANTUSDTP": {
       "quantity_multiplier": 0.01
+    },
+    "KUCOIN.ANUUUSDTP": {
+      "quantity_multiplier": 0.1
     },
     "KUCOIN.APEUSDTP": {
       "quantity_multiplier": 0.1
@@ -3366,6 +3411,9 @@
     },
     "KUCOIN.BABYUSDTP": {
       "quantity_multiplier": 10.0
+    },
+    "KUCOIN.BACUSDTP": {
+      "quantity_multiplier": 0.1
     },
     "KUCOIN.BANANAS31USDTP": {
       "quantity_multiplier": 100.0
@@ -3550,6 +3598,9 @@
     "KUCOIN.CCUSDTP": {
       "quantity_multiplier": 10.0
     },
+    "KUCOIN.CEGUSDTP": {
+      "quantity_multiplier": 0.01
+    },
     "KUCOIN.CELOUSDTP": {
       "quantity_multiplier": 1.0
     },
@@ -3683,7 +3734,7 @@
       "quantity_multiplier": 1.0
     },
     "KUCOIN.CYPHUSDTP": {
-      "quantity_multiplier": 1.0
+      "quantity_multiplier": 0.1
     },
     "KUCOIN.CYSUSDTP": {
       "quantity_multiplier": 10.0
@@ -3759,6 +3810,9 @@
     },
     "KUCOIN.EGLDUSDTP": {
       "quantity_multiplier": 0.01
+    },
+    "KUCOIN.EIDOUSDTP": {
+      "quantity_multiplier": 0.1
     },
     "KUCOIN.EIGENUSDTP": {
       "quantity_multiplier": 1.0
@@ -4444,6 +4498,9 @@
     "KUCOIN.NVDLUSDTP": {
       "quantity_multiplier": 0.1
     },
+    "KUCOIN.NVDUSDTP": {
+      "quantity_multiplier": 0.1
+    },
     "KUCOIN.NVOUSDTP": {
       "quantity_multiplier": 0.1
     },
@@ -4509,6 +4566,9 @@
     },
     "KUCOIN.OUSDTP": {
       "quantity_multiplier": 1.0
+    },
+    "KUCOIN.OXYUSDTP": {
+      "quantity_multiplier": 0.1
     },
     "KUCOIN.PANWUSDTP": {
       "quantity_multiplier": 0.01
@@ -4798,6 +4858,9 @@
     "KUCOIN.SMHUSDTP": {
       "quantity_multiplier": 0.01
     },
+    "KUCOIN.SMRUSDTP": {
+      "quantity_multiplier": 1.0
+    },
     "KUCOIN.SNDKUSDTP": {
       "quantity_multiplier": 0.01
     },
@@ -4805,6 +4868,9 @@
       "quantity_multiplier": 0.01
     },
     "KUCOIN.SNXUSDTP": {
+      "quantity_multiplier": 0.1
+    },
+    "KUCOIN.SNXXUSDTP": {
       "quantity_multiplier": 0.1
     },
     "KUCOIN.SOFIUSDTP": {
@@ -5170,6 +5236,9 @@
     "KUCOIN.XAUTUSDTP": {
       "quantity_multiplier": 0.001
     },
+    "KUCOIN.XBIUSDTP": {
+      "quantity_multiplier": 0.01
+    },
     "KUCOIN.XDCUSDTP": {
       "quantity_multiplier": 100.0
     },
@@ -5383,10 +5452,16 @@
     "OKX.AMZNUSDTP": {
       "quantity_multiplier": 1
     },
+    "OKX.ANDDUSDTP": {
+      "quantity_multiplier": 1
+    },
     "OKX.ANIMEUSDTP": {
       "quantity_multiplier": 10
     },
     "OKX.ANTHROPICUSDTP": {
+      "quantity_multiplier": 1
+    },
+    "OKX.ANUUUSDTP": {
       "quantity_multiplier": 1
     },
     "OKX.APEUSDTP": {
@@ -5569,6 +5644,9 @@
     "OKX.BXUSDTP": {
       "quantity_multiplier": 1
     },
+    "OKX.BYDUSDTP": {
+      "quantity_multiplier": 1
+    },
     "OKX.BZUSDTP": {
       "quantity_multiplier": 0.01
     },
@@ -5577,6 +5655,9 @@
     },
     "OKX.CASHCATUSDTP": {
       "quantity_multiplier": 10
+    },
+    "OKX.CATERPILLARUSDTP": {
+      "quantity_multiplier": 1
     },
     "OKX.CBRSUSDTP": {
       "quantity_multiplier": 1
@@ -5680,6 +5761,9 @@
     "OKX.CYPHUSDTP": {
       "quantity_multiplier": 1
     },
+    "OKX.DAMDUSDTP": {
+      "quantity_multiplier": 1
+    },
     "OKX.DASHUSDTP": {
       "quantity_multiplier": 0.01
     },
@@ -5751,6 +5835,9 @@
     },
     "OKX.ENSUSDTP": {
       "quantity_multiplier": 0.1
+    },
+    "OKX.EQTUSDTP": {
+      "quantity_multiplier": 1
     },
     "OKX.ESPUSDTP": {
       "quantity_multiplier": 100
@@ -5950,6 +6037,9 @@
     "OKX.INTCUSDTP": {
       "quantity_multiplier": 1
     },
+    "OKX.INTUUSDTP": {
+      "quantity_multiplier": 1
+    },
     "OKX.INTWUSDTP": {
       "quantity_multiplier": 1
     },
@@ -6004,6 +6094,9 @@
     "OKX.KATUSDTP": {
       "quantity_multiplier": 100
     },
+    "OKX.KBLAMINATESUSDTP": {
+      "quantity_multiplier": 1
+    },
     "OKX.KGENUSDTP": {
       "quantity_multiplier": 10
     },
@@ -6053,6 +6146,9 @@
       "quantity_multiplier": 1
     },
     "OKX.LDOUSDTP": {
+      "quantity_multiplier": 1
+    },
+    "OKX.LENOVOUSDTP": {
       "quantity_multiplier": 1
     },
     "OKX.LGELECTRONICSUSDTP": {
@@ -6113,6 +6209,9 @@
       "quantity_multiplier": 1
     },
     "OKX.MCDUSDTP": {
+      "quantity_multiplier": 1
+    },
+    "OKX.MDBUSDTP": {
       "quantity_multiplier": 1
     },
     "OKX.MEGAUSDTP": {
@@ -6238,6 +6337,9 @@
     "OKX.NIGHTUSDTP": {
       "quantity_multiplier": 100
     },
+    "OKX.NIOUSDTP": {
+      "quantity_multiplier": 1
+    },
     "OKX.NKEUSDTP": {
       "quantity_multiplier": 1
     },
@@ -6257,6 +6359,9 @@
       "quantity_multiplier": 1
     },
     "OKX.NVDLUSDTP": {
+      "quantity_multiplier": 1
+    },
+    "OKX.NVDUSDTP": {
       "quantity_multiplier": 1
     },
     "OKX.NVOUSDTP": {
@@ -6559,6 +6664,9 @@
     "OKX.SNOWUSDTP": {
       "quantity_multiplier": 1
     },
+    "OKX.SNPSUSDTP": {
+      "quantity_multiplier": 1
+    },
     "OKX.SNXUSDTP": {
       "quantity_multiplier": 1
     },
@@ -6624,6 +6732,9 @@
     },
     "OKX.STRKUSDTP": {
       "quantity_multiplier": 1
+    },
+    "OKX.STRNUSDTP": {
+      "quantity_multiplier": 10
     },
     "OKX.STXUSDTP": {
       "quantity_multiplier": 10
@@ -6776,6 +6887,9 @@
       "quantity_multiplier": 1
     },
     "OKX.VSTUSDTP": {
+      "quantity_multiplier": 1
+    },
+    "OKX.VTUSDTP": {
       "quantity_multiplier": 1
     },
     "OKX.VUSDTP": {
