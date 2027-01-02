@@ -756,8 +756,10 @@ impl App {
                 continue;
             }
             let size = trade.base_amount;
+            // Rounded, because the division can miss the traded tick:
+            // 3.9991 / 0.07 gives 57.129999999999995.
             let price = if size > 0.0 {
-                trade.quote_amount / size
+                (trade.quote_amount / size * 1e10).round() / 1e10
             } else {
                 0.0
             };
@@ -1055,7 +1057,8 @@ mod tests {
                             "trades": [
                                 taker_trade(now_s, 101, 41, "bid", 1.5, 225.75),
                                 taker_trade(now_s, 101, 42, "ask", 0.0, 0.0),
-                                taker_trade(now_s, 101, 43, "ask", 0.5, 75.0),
+                                // 10.5 / 0.07 is 149.99999999999997.
+                                taker_trade(now_s, 101, 43, "ask", 0.07, 10.5),
                             ]
                         })],
                         vec![l2_book(now_s, 102, json!([[150.0, 1.0]]), json!([]))],
@@ -1108,7 +1111,7 @@ mod tests {
                     .collect();
                 assert_eq!(
                     trades,
-                    vec![(Side::Buy, 150.5, 1.5), (Side::Sell, 150.0, 0.5)]
+                    vec![(Side::Buy, 150.5, 1.5), (Side::Sell, 150.0, 0.07)]
                 );
 
                 let live = crate::test_env::captured_envelopes(&payloads, INSTRUMENT, 3);

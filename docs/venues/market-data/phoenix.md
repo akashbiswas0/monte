@@ -86,8 +86,8 @@ each destination partition for overlapping segment windows.
   uses also drops levels outside the market's execution price band, so deep
   levels in history are absent live.
 - Live `trades` are one taker summary per matched order (size `baseAmount`,
-  average price `quoteAmount / baseAmount`), not per-fill rows, so
-  `liquiditySource`, `isLiquidation`, `instructionIndex`, and `eventIndex`
+  average price `quoteAmount / baseAmount` to 10 decimals), not per-fill rows,
+  so `liquiditySource`, `isLiquidation`, `instructionIndex`, and `eventIndex`
   are null and `tradeId` is the `tradeSequenceNumber`.
 :::
 
