@@ -87,10 +87,11 @@ fn venue() -> PoolVenue<Univ4> {
 
 #[tokio::test]
 async fn an_rpc_with_only_its_newest_state_seeds_no_past_block() {
-    let mut chain = crate::onchain::test_chain::FakeChain::new(100, 1_797_346_800, 110);
+    let mut chain = crate::onchain::test_chain::FakeChain::new(90, 1_797_346_790, 101);
+    // The newest block shares its second with block 100.
     chain.views.insert(
         (String::new(), "0x4260005260206000f3".to_owned()),
-        format!("0x{:064x}", 1_797_346_810),
+        format!("0x{:064x}", 1_797_346_800),
     );
     let rpc = EvmRpcClient::new(chain.serve(), None, 5).unwrap();
     let venue = PoolVenue::<Univ4>::new(143, vec![mon_usdc()], vec!["{}".to_owned()], rpc);

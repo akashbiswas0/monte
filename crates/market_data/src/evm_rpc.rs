@@ -278,7 +278,10 @@ impl EvmRpcClient {
     /// Refuse an RPC that answers for past block `number` with its newest
     /// state. HyperEVM's public RPC does, without an error.
     pub(crate) async fn ensure_past_state(&self, number: u64) -> Result<()> {
-        // Init code that returns the block time the call runs at.
+        // Neighbours can share a second, so ask a few blocks earlier.
+        let number = number.saturating_sub(4);
+        // Init code that returns the block time the call runs at. The number
+        // would not do: some rollups give their parent chain's.
         let call = json!([{"data": "0x4260005260206000f3"}, to_hex_quantity(number)]);
         let request = || self.rpc::<String>("eth_call", call.clone());
         let ran_at = hex_seconds_to_ns(&retry_state_lag(request, &STATE_LAG_DELAYS).await?)?;
