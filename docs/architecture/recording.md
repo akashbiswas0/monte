@@ -294,9 +294,10 @@ These apply to every on-chain recorder run with `END_BLOCK`:
 - A bounded run that dies restarts from `START_BLOCK` rather than resuming,
   so prefer follow mode to catch up a long range.
 - The RPC client retries what a provider recovers from on its own (HTTP 429,
-  any 5xx, transport faults), backing off from 250 ms to 32 s over nine
-  attempts. A 4xx or JSON-RPC error, such as `block range too large`, is not
-  retried. `BATCH_BLOCKS` (default 100) sets the `eth_getLogs` span.
+  any 5xx, transport faults, batched calls refused by a rate limit), backing
+  off from 250 ms to 32 s over nine attempts. A 4xx or any other JSON-RPC
+  error, such as `block range too large`, is not retried. `BATCH_BLOCKS`
+  (default 100) sets the `eth_getLogs` span.
   A recorder built with `--features mip16-backfill` reads a bounded backfill's
   logs and headers through MIP-16 (`eth_queryLogs`, `eth_queryBlocks`) instead,
   where the server sizes the pages and `BATCH_BLOCKS` does not apply.

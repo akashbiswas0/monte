@@ -23,6 +23,9 @@ const RPC_RETRY_BASE: Duration = Duration::from_millis(250);
 /// Ceiling for a single backoff, so a real outage still fails in about a
 /// minute rather than hanging a writer indefinitely.
 const RPC_RETRY_MAX: Duration = Duration::from_secs(32);
+/// JSON-RPC codes for "too many requests": EIP-1474's, that of Base's and
+/// Plasma's public RPCs, Elysium's, and Alchemy's.
+const RATE_LIMIT_CODES: [i64; 4] = [-32005, -32007, -32017, 429];
 
 /// Whether the provider is likely to answer the same request later.
 ///
@@ -103,52 +106,79 @@ impl EvmRpcClient {
     /// answer in any order, so replies are paired back by `id`. A call the
     /// provider simply omitted comes back as `None` rather than shifting every
     /// later result onto the wrong block.
+    ///
+    /// Rate limits count every call in a batch, so a provider can answer some
+    /// and refuse the rest. The refused ones are asked again.
     pub async fn rpc_batch<T: for<'de> Deserialize<'de>>(
         &self,
         method: &str,
         params: &[JsonValue],
     ) -> Result<Vec<Option<T>>> {
-        if params.is_empty() {
-            return Ok(Vec::new());
-        }
-        let payload = JsonValue::Array(
-            params
+        let mut results = Vec::new();
+        results.resize_with(params.len(), || None);
+        let mut waiting: Vec<usize> = (0..params.len()).collect();
+        let mut delay = RPC_RETRY_BASE;
+        let mut attempt = 1;
+        while !waiting.is_empty() {
+            let payload = waiting
                 .iter()
-                .enumerate()
-                .map(|(index, params)| {
+                .map(|&index| {
                     json!({
                         "jsonrpc": "2.0",
                         "id": index,
                         "method": method,
-                        "params": params,
+                        "params": params[index],
                     })
                 })
-                .collect(),
-        );
-        let (status, body) = self.post_with_retry(method, &payload).await?;
-        if !status.is_success() {
-            bail!("rpc {method} batch failed with HTTP {status}: {body}");
-        }
-        let envelopes: Vec<RpcEnvelope<T>> = serde_json::from_str(&body)
-            .with_context(|| format!("rpc batch decode failed for {method}: {body}"))?;
-        let mut results = Vec::new();
-        results.resize_with(params.len(), || None);
-        for envelope in envelopes {
-            if let Some(error) = envelope.error {
-                bail!(
-                    "rpc {method} batch returned error {}: {}",
-                    error.code,
-                    error.message
-                );
+                .collect();
+            let (status, body) = self.post_with_retry(method, &payload).await?;
+            if !status.is_success() {
+                bail!("rpc {method} batch failed with HTTP {status}: {body}");
             }
-            let Some(slot) = envelope
-                .id
-                .and_then(|id| usize::try_from(id).ok())
-                .and_then(|index| results.get_mut(index))
-            else {
-                continue;
-            };
-            *slot = envelope.result;
+            let envelopes: Vec<RpcEnvelope<T>> = serde_json::from_str(&body)
+                .with_context(|| format!("rpc batch decode failed for {method}: {body}"))?;
+            let mut refused = Vec::new();
+            for envelope in envelopes {
+                let index = envelope
+                    .id
+                    .and_then(|id| usize::try_from(id).ok())
+                    .filter(|&index| index < params.len());
+                if let Some(error) = envelope.error {
+                    if let Some(index) = index
+                        && RATE_LIMIT_CODES.contains(&error.code)
+                        && attempt < RPC_ATTEMPTS
+                    {
+                        refused.push(index);
+                        continue;
+                    }
+                    bail!(
+                        "rpc {method} batch returned error {}: {}",
+                        error.code,
+                        error.message
+                    );
+                }
+                if let Some(index) = index {
+                    results[index] = envelope.result;
+                }
+            }
+            if refused.is_empty() {
+                break;
+            }
+            eprintln!(
+                "rpc {method}: {} of {} calls rate limited; retrying them",
+                refused.len(),
+                waiting.len()
+            );
+            if refused.len() < waiting.len() {
+                // The provider is answering, so this is no failed attempt.
+                attempt = 1;
+                delay = RPC_RETRY_BASE;
+            } else {
+                attempt += 1;
+                delay = (delay * 2).min(RPC_RETRY_MAX);
+            }
+            waiting = refused;
+            tokio::time::sleep(jittered(delay)).await;
         }
         Ok(results)
     }
@@ -494,8 +524,9 @@ struct WsHeadResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use crate::test_env::serve_json;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -609,6 +640,55 @@ mod tests {
 
         assert!(format!("{error:#}").contains("HTTP 400"), "{error:#}");
         assert_eq!(served.load(Ordering::SeqCst), 1, "no retry for 4xx");
+    }
+
+    /// Answer every other call of a batch and refuse the rest with `code`.
+    /// Returns how many calls each batch had.
+    async fn serve_half(code: i64) -> (String, Arc<Mutex<Vec<usize>>>) {
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&batches);
+        let url = serve_json(move |_, batch| {
+            let calls = batch.as_array().expect("a batch");
+            seen.lock().unwrap().push(calls.len());
+            let answers = calls.iter().enumerate().map(|(place, call)| {
+                if place % 2 == 0 {
+                    json!({"jsonrpc": "2.0", "id": call["id"], "result": call["params"][0]})
+                } else {
+                    json!({"jsonrpc": "2.0", "id": call["id"],
+                           "error": {"code": code, "message": "refused"}})
+                }
+            });
+            (200, answers.collect())
+        })
+        .await;
+        (url, batches)
+    }
+
+    /// Base's and Elysium's public RPCs answer part of a large batch.
+    #[tokio::test]
+    async fn rate_limited_calls_of_a_batch_are_asked_again() {
+        let (url, batches) = serve_half(-32007).await;
+        let client = EvmRpcClient::new(url, None, 5).expect("client");
+        let params: Vec<JsonValue> = (0..5).map(|slot| json!([slot])).collect();
+
+        let words = client.rpc_batch("eth_getStorageAt", &params).await;
+
+        assert_eq!(words.unwrap(), [0, 1, 2, 3, 4].map(Some));
+        assert_eq!(*batches.lock().unwrap(), [5, 2, 1]);
+    }
+
+    #[tokio::test]
+    async fn another_error_in_a_batch_is_not_retried() {
+        let (url, batches) = serve_half(-32602).await;
+        let client = EvmRpcClient::new(url, None, 5).expect("client");
+
+        let words = client
+            .rpc_batch::<u64>("eth_getStorageAt", &[json!([0]), json!([1])])
+            .await;
+
+        let error = words.expect_err("bad params must fail the batch");
+        assert!(format!("{error:#}").contains("-32602"), "{error:#}");
+        assert_eq!(*batches.lock().unwrap(), [2]);
     }
 
     #[test]
