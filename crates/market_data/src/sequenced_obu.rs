@@ -13,6 +13,7 @@
 
 use crate::background_avro_writer::{BackgroundAvroWriter, WriterQueue};
 use crate::config_refresh::{ConfigRefresh, recv_refresh, spawn_config_watcher};
+use crate::events::{BookLoss, RestartSetting};
 use crate::instrument_metadata::InstrumentMetadataCatalog;
 use crate::level_events::{ArchivedTradeSide, Level, LevelChange, LevelPayload, TradeExtra};
 use crate::live_publish::{
@@ -21,12 +22,12 @@ use crate::live_publish::{
 use crate::local_book::{PrevSequenceCheck, SequenceCheck};
 use crate::merged_book::{DepthSpec, MergedBook, MergedUpdate};
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
-use crate::recorder_output;
 use crate::recorder_common::{
     AvroCodecChoice, IMAGE_TICK, env_var_any, initial_lookback_env, market_data_root_env,
     next_image_ns, now_timestamp_ns, optional_long_value, parse_segment_duration_env,
     periodic_images_enabled, run_seconds_env,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     Connection, Handled, RateLimited, ReadyFrames, Session, bail_lost, connect_websocket,
     record_connections,
@@ -126,8 +127,7 @@ impl CommonObuEnv {
             env_var_any(spot_ws_envs).unwrap_or_else(|| default_spot_ws_url.to_string());
         let perp_ws_url =
             env_var_any(perp_ws_envs).unwrap_or_else(|| default_perp_ws_url.to_string());
-        let rest_url =
-            env_var_any(&[rest_url_env]).unwrap_or_else(|| default_rest_url.to_string());
+        let rest_url = env_var_any(&[rest_url_env]).unwrap_or_else(|| default_rest_url.to_string());
         let run_seconds = run_seconds_env()?;
         let segment_duration = parse_segment_duration_env()?;
         let initial_lookback = initial_lookback_env()?;
@@ -482,7 +482,17 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
     async fn run_loop(&mut self) -> Result<()> {
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], V::load_config)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections(self.run_seconds, self, refresh, steps).await
+        record_connections(
+            crate::events::ConnectionLog::for_category(
+                &V::VENUE_ID.to_ascii_lowercase(),
+                self.category,
+            ),
+            self.run_seconds,
+            self,
+            refresh,
+            steps,
+        )
+        .await
     }
 
     /// Connect, and subscribe every market recorded, hot-added ones included.
@@ -636,7 +646,11 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             market.emit_merged_update(cleared, false, now_ns, None, now_ns, None, None)?;
         }
         self.flush_live()?;
-        Ok(self.markets.values().map(|market| market.writer.rotation_queue()).collect())
+        Ok(self
+            .markets
+            .values()
+            .map(|market| market.writer.rotation_queue())
+            .collect())
     }
 
     fn subscribe_messages(&mut self, pairs: &[String]) -> Vec<serde_json::Value> {
@@ -710,7 +724,11 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             .with_context(|| format!("failed to send {} {} request", V::LABEL, self.category))
     }
 
-    pub(crate) async fn refresh_config<S>(&mut self, ws: &mut S, new_config: ObuConfig) -> Result<()>
+    pub(crate) async fn refresh_config<S>(
+        &mut self,
+        ws: &mut S,
+        new_config: ObuConfig,
+    ) -> Result<()>
     where
         S: Sink<Message, Error = WsError> + Unpin,
     {
@@ -718,9 +736,10 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             || new_config.obu_depth != self.obu_depth
             || new_config.fast_obu_depth != self.fast_obu_depth
         {
-            eprintln!(
-                "{} websocket or OBU depth changed; restart required to apply settings",
-                V::LABEL
+            crate::events::restart_required(
+                &V::VENUE_ID.to_ascii_lowercase(),
+                RestartSetting::Connection,
+                "websocket URL or book depth",
             );
             return Ok(());
         }
@@ -735,12 +754,14 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         // Removed markets stay subscribed, so they still count.
         let total = self.markets.len() + new_markets.len();
         if total > V::MAX_MARKETS {
-            eprintln!(
-                "{} allows {} markets per connection, and adding {} would make {total} with those \
-                 removed since the recorder started; restart required to apply the new list",
-                V::LABEL,
-                V::MAX_MARKETS,
-                new_markets.len()
+            crate::events::restart_required(
+                &V::VENUE_ID.to_ascii_lowercase(),
+                RestartSetting::MarketLimit,
+                &format!(
+                    "{total} markets with those removed since the start, over the {} one \
+                     connection allows",
+                    V::MAX_MARKETS
+                ),
             );
             return Ok(());
         }
@@ -765,12 +786,10 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         for body in self.subscribe_messages(&added_pairs) {
             self.send_ws(ws, body).await?;
         }
-        eprintln!(
-            "hot-added {} {} markets: {}",
-            V::LABEL,
-            self.category,
-            added_pairs.join(", ")
-        );
+        let venue = V::VENUE_ID.to_ascii_lowercase();
+        for pair in &added_pairs {
+            crate::events::market_added(&venue, Some(self.category), pair);
+        }
         Ok(())
     }
 
@@ -955,9 +974,11 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
                 if !self.resubscribe.contains(&obu.pair) {
                     self.resubscribe.push(obu.pair.clone());
                 }
+                // -1 stands for an update that named no previous one.
+                let got = (got_first != -1).then_some(got_first);
                 return self.lose_book(
                     &obu.pair,
-                    &reason,
+                    &BookLoss::gap(expected_next, got, reason),
                     obu.timestamp_ns,
                     obu.event_timestamp_ns,
                     received_timestamp_ns,
@@ -999,7 +1020,7 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
     fn lose_book(
         &mut self,
         pair: &str,
-        reason: &str,
+        loss: &BookLoss,
         timestamp_ns: i64,
         event_timestamp_ns: Option<i64>,
         received_timestamp_ns: i64,
@@ -1010,15 +1031,17 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
         let gaps = market.consecutive_gaps;
         if gaps >= MAX_CONSECUTIVE_GAPS {
             bail!(
-                "{} {} {pair} OBU hit {gaps} consecutive sequence gaps ({reason})",
+                "{} {} {pair} OBU hit {gaps} consecutive sequence gaps ({})",
                 V::LABEL,
                 self.category,
+                loss.detail,
             );
         }
-        eprintln!(
-            "{} {} {pair} OBU sequence gap ({gaps}/{MAX_CONSECUTIVE_GAPS}): {reason}; reseeding",
-            V::LABEL,
-            self.category,
+        loss.log(
+            &V::VENUE_ID.to_ascii_lowercase(),
+            Some(self.category),
+            pair,
+            Some(gaps),
         );
         let merged = market.book.invalidate_depth(depth)?;
         if !market.book.is_started() {
@@ -1056,11 +1079,15 @@ impl<V: SequencedObuVenue> CategoryApp<V> {
             WindowedStep::Hold => return Ok(()),
             WindowedStep::Image(update) => (true, update),
             WindowedStep::Delta(update) => (false, update),
-            WindowedStep::Lost(reason) => {
-                return self.lose_book(&pair, &reason, timestamp_ns, None, received_timestamp_ns);
+            WindowedStep::Lost(loss) => {
+                return self.lose_book(&pair, &loss, timestamp_ns, None, received_timestamp_ns);
             }
             WindowedStep::Stuck(reason) => {
-                bail_lost!("{} {} {pair} cannot seed: {reason}", V::LABEL, self.category)
+                bail_lost!(
+                    "{} {} {pair} cannot seed: {reason}",
+                    V::LABEL,
+                    self.category
+                )
             }
         };
         let obu = ObuUpdate {
@@ -1252,7 +1279,10 @@ struct BookSilence {
 
 impl BookSilence {
     fn new(since: Instant) -> Self {
-        Self { since, warned: false }
+        Self {
+            since,
+            warned: false,
+        }
     }
 
     fn check(&mut self, now: Instant, limit: Duration) -> bool {
@@ -1336,9 +1366,8 @@ impl MarketRuntime {
             record_cache_age: matches!(schema, Schema::Record(r) if r.lookup.contains_key("lastUpdatedMs")),
             record_first_update_id: V::RECORD_FIRST_UPDATE_ID,
             images_only: V::IMAGES_ONLY,
-            window: V::WINDOWED.then(|| {
-                WindowedBook::new(depth_specs.last().map_or(0, |spec| spec.depth))
-            }),
+            window: V::WINDOWED
+                .then(|| WindowedBook::new(depth_specs.last().map_or(0, |spec| spec.depth))),
             wrote_row: false,
             config,
             book: MergedBook::new(depth_specs),
@@ -1508,7 +1537,10 @@ impl MarketRuntime {
                 ),
             ];
             if let Some(global_sequence) = global_sequence {
-                fields.push(("globalSequence".into(), optional_long_value(global_sequence)));
+                fields.push((
+                    "globalSequence".into(),
+                    optional_long_value(global_sequence),
+                ));
             }
             if record_cache_age {
                 fields.push(("lastUpdatedMs".into(), optional_long_value(cache_age_ms)));

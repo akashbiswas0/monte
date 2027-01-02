@@ -14,8 +14,8 @@ use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader,
     live_updates_from_market_data_updates, new_publisher_session_id,
 };
-use crate::recorder_output;
 use crate::recorder_common::{ShutdownSignal, now_timestamp_ns};
+use crate::recorder_output;
 use crate::recorder_websocket::ReadyFrames;
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, anyhow, bail};
@@ -180,6 +180,7 @@ pub(crate) fn refuse_to_mix_archives(
 }
 
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenv().ok();
     let config = Config::from_env().await?;
     crate::archive_lock::claim(&config.data_dir)?;

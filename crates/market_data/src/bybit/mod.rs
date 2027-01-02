@@ -19,13 +19,12 @@ use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::recorded_instruments::RECORDED_INSTRUMENTS_ENV;
-use crate::recorder_output;
 use crate::recorder_common::{
-    IMAGE_TICK, WsStr, json_scalar_to_string, next_image_ns, normalize_symbol,
-    now_timestamp_ns, optional_bool_value, optional_long_value, optional_string_value,
-    optional_value, parse_decimal_f64, periodic_images_enabled, raw_bool, raw_field, raw_str,
-    timestamp_ms_to_ns,
+    IMAGE_TICK, WsStr, json_scalar_to_string, next_image_ns, normalize_symbol, now_timestamp_ns,
+    optional_bool_value, optional_long_value, optional_string_value, optional_value,
+    parse_decimal_f64, periodic_images_enabled, raw_bool, raw_field, raw_str, timestamp_ms_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
     ConnectionHealth, Handled, ReadyFrames, ReceiveClock, RecorderWebSocket, Session, bail_lost,
     connect_websocket, record_connections, skip_interval,
@@ -233,7 +232,14 @@ impl CategoryApp {
         // Editing the recorded instruments file adds its new markets.
         let refresh = spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections(self.run_seconds, self, refresh, steps).await
+        record_connections(
+            crate::events::ConnectionLog::for_category("bybit", self.category.as_str()),
+            self.run_seconds,
+            self,
+            refresh,
+            steps,
+        )
+        .await
     }
 
     /// Connect every lane, and subscribe every market recorded, hot-added
@@ -501,8 +507,10 @@ impl CategoryApp {
             || new_config.sbe_ws_url_for(self.category) != self.sbe_ws_url
             || new_config.orderbook_depths != self.orderbook_depths
         {
-            eprintln!(
-                "Bybit websocket or orderbook settings changed; restart required to apply connection settings"
+            crate::events::restart_required(
+                "bybit",
+                crate::events::RestartSetting::Connection,
+                "websocket or orderbook settings",
             );
             return Ok(());
         }
@@ -522,11 +530,7 @@ impl CategoryApp {
         for market in new_markets {
             self.subscribe_market(fast_ws, deep_ws.as_deref_mut(), &market)
                 .await?;
-            eprintln!(
-                "hot-added Bybit {} market {}",
-                self.category.as_str(),
-                market.symbol
-            );
+            crate::events::market_added("bybit", Some(self.category.as_str()), &market.symbol);
         }
         Ok(())
     }
@@ -865,12 +869,15 @@ impl CategoryApp {
             asks,
         })?;
         if applied.lost_delta {
-            eprintln!(
-                "{VENUE} {} {symbol} lost an orderbook.{depth} delta before u={}; \
-                 dropping that depth until a new venue snapshot",
-                self.category.as_str(),
-                update_id.unwrap_or_default()
-            );
+            crate::events::BookGap {
+                venue: "bybit",
+                category: Some(self.category.as_str()),
+                symbol: Some(&symbol),
+                channel: Some(&format!("orderbook.{depth}")),
+                got: update_id,
+                ..Default::default()
+            }
+            .log();
             match lane {
                 WsLane::Fast(_) => self.fast_resubscribe.push(resubscribe_topic),
                 WsLane::Deep => self.deep_resubscribe.push(resubscribe_topic),

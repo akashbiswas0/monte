@@ -3,11 +3,11 @@ pub use crate::aftermath_perps::{
     AftermathPerpsTradeOrderUpdate, AftermathPerpsUnheldOrderFillUpdate,
 };
 pub use crate::source_exchange::SourceExchange;
-use monte_core::{InstrumentId, Side, Timestamp};
 use crate::{
     BookCurves, BookUpdate, CrossingEvidence, FeedBookLevel, MultiLevelBookUpdate, OrderBookUpdate,
     ScalarUpdate, TradeUpdate,
 };
+use monte_core::{InstrumentId, Side, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -994,6 +994,19 @@ impl MarketDataUpdate {
         )
     }
 
+    /// Whether this says what is in the whole book. One without levels does
+    /// only from a sender that marks it as the market's state: any other is how
+    /// a recorder says that it lost its own book.
+    pub fn is_known_book(&self) -> bool {
+        self.as_book_snapshot().is_some_and(|book| {
+            !book.bids.is_empty()
+                || !book.asks.is_empty()
+                || self.is_recorder_book_snapshot()
+                || self.header.source_event_type
+                    == SourceEventType::Generic(GenericSourceEventType::EmptyBookSeed)
+        })
+    }
+
     pub fn as_book_update(&self) -> Option<&BookUpdate> {
         match &self.payload {
             MarketDataUpdatePayload::Level(LevelUpdate::BookUpdate(update)) => Some(update),
@@ -1222,7 +1235,10 @@ impl MarketDataPacket {
     /// Filter updates in place, preserving [`Self::archived_trigger`] and
     /// reusing the existing vector allocation. Returns `None` if no updates
     /// remain.
-    pub fn retain_updates(mut self, mut keep: impl FnMut(&MarketDataUpdate) -> bool) -> Option<Self> {
+    pub fn retain_updates(
+        mut self,
+        mut keep: impl FnMut(&MarketDataUpdate) -> bool,
+    ) -> Option<Self> {
         self.updates.retain(|update| keep(update));
         (!self.updates.is_empty()).then_some(self)
     }

@@ -261,11 +261,14 @@ fn a_failing_pool_is_held_while_other_pools_keep_recording() {
         swap_on(POOL, TICK + 1, 1_000, -1_000, 3),
         swap_on(OTHER_POOL, TICK + 2, 1_000, -1_000, 4),
     ];
+    let recording = crate::events::recording::Recording::start();
     let output = venue
         .apply_block(&mut state, &block(), &block_logs, &HeldMarkets::default())
         .unwrap();
 
     assert!(state.is_held(0));
+    let lost = format!("univ4 {} apply_failed", mon_usdc().symbol());
+    assert_eq!(recording.take_lost_books(), [lost]);
     assert!(!state.is_held(1));
     // Only pool 1's two swaps are archived and published.
     assert_eq!(output.rows.len(), 2);
@@ -286,6 +289,7 @@ fn a_failing_pool_is_held_while_other_pools_keep_recording() {
     let next = venue
         .apply_block(&mut state, &block(), &next_logs, &HeldMarkets::default())
         .unwrap();
+    assert!(recording.take_lost_books().is_empty(), "logged once");
     assert_eq!(next.rows.len(), 1);
     assert_eq!(next.rows[0].0, 1);
     assert!(next.live.iter().all(|(index, _)| *index == 1));
@@ -301,6 +305,7 @@ fn reconcile_pool_recovers_held_pool_and_holds_on_reset_error() {
     chain.sqrt_price_x96 = sqrt_price_x96_at_tick(TICK + 5);
     chain.tick = TICK + 5;
     chain.modify(TICK - 1_000, TICK + 1_000, L).unwrap();
+    let recording = crate::events::recording::Recording::start();
     assert!(!PoolVenue::<Univ4>::reconcile_pool(
         &market,
         &mut book,
@@ -309,6 +314,10 @@ fn reconcile_pool_recovers_held_pool_and_holds_on_reset_error() {
         17
     ));
     assert_eq!(*book.pool(), chain);
+    assert!(
+        recording.take_lost_books().is_empty(),
+        "its loss was logged when it was held"
+    );
 
     // An inconsistent chain state whose reset fails keeps the pool held instead
     // of propagating an error.
@@ -317,6 +326,8 @@ fn reconcile_pool_recovers_held_pool_and_holds_on_reset_error() {
     assert!(PoolVenue::<Univ4>::reconcile_pool(
         &market, &mut book, bad_chain, false, 18
     ));
+    let lost = format!("univ4 {} snapshot_mismatch", market.symbol());
+    assert_eq!(recording.take_lost_books(), [lost]);
 }
 
 #[test]
@@ -354,7 +365,10 @@ fn expected_instrument_is_parsed_and_enforced() {
         Some("UNIV4.143.USDCCBBTC_500"),
     )
     .unwrap_err();
-    assert!(mismatch.to_string().contains("not expected_instrument"), "{mismatch}");
+    assert!(
+        mismatch.to_string().contains("not expected_instrument"),
+        "{mismatch}"
+    );
 
     assert!(check_expected_instrument("UNIV4", POOL, "UNIV4.143.MONUSDC_500", Some("")).is_err());
     assert!(
@@ -419,7 +433,10 @@ fn pool_manager_address_override_parses_rejects_null_and_groups_log_filters() {
     other.pool_manager = custom_manager.to_owned();
     let filters = Univ4::log_filters(&[other, mon_usdc()]);
     assert_eq!(filters.len(), 2);
-    assert_eq!(filters[0]["address"], monte_venues::univ4::MONAD_POOL_MANAGER);
+    assert_eq!(
+        filters[0]["address"],
+        monte_venues::univ4::MONAD_POOL_MANAGER
+    );
     assert_eq!(filters[0]["topics"][1], serde_json::json!([POOL]));
     assert_eq!(filters[1]["address"], custom_manager);
     assert_eq!(filters[1]["topics"][1], serde_json::json!([OTHER_POOL]));
@@ -492,5 +509,8 @@ fn pool_venue_scopes_archive_root_and_lock_by_chain() {
         monad.legacy_archive_root(std::path::Path::new("/data")),
         Some(std::path::PathBuf::from("/data/univ4"))
     );
-    assert_eq!(base.legacy_archive_root(std::path::Path::new("/data")), None);
+    assert_eq!(
+        base.legacy_archive_root(std::path::Path::new("/data")),
+        None
+    );
 }

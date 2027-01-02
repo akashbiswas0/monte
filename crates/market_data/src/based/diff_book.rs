@@ -1,14 +1,14 @@
 //! Recording a Based diff-depth book, reusing [`crate::binance::book_sync::BookSync`]
 //! and [`crate::local_book::LocalBook`].
 
-use crate::binance::depth_snapshot::{SnapshotRequest, SnapshotResult};
 use super::{BasedEvent, BasedPayload, BookStream, CategoryApp, VENUE, WsDepth, levels_from_ws};
 use crate::binance::book_sync::{BookSync, DepthDiff, DepthSequencing, DiffOutcome};
+use crate::binance::depth_snapshot::{SnapshotRequest, SnapshotResult};
+use crate::binance::level_changes;
 use crate::level_events::Level;
 use crate::local_book::LocalBook;
 use crate::recorder_common::{next_image_ns, now_timestamp_ns, timestamp_ms_to_ns};
 use anyhow::Result;
-use crate::binance::level_changes;
 use monte_venues::based::Category;
 use tokio::time::{Duration, Instant};
 
@@ -36,7 +36,6 @@ impl DiffBook {
             last_book_received_ns: None,
         })
     }
-
 }
 
 impl CategoryApp {
@@ -98,11 +97,14 @@ impl CategoryApp {
             DiffOutcome::Skip => false,
             DiffOutcome::Buffered { request_snapshot } => request_snapshot,
             DiffOutcome::Gap { request_snapshot } => {
-                eprintln!(
-                    "{VENUE} {} {symbol} lost a book diff before U={first_update_id}; \
-                     clearing the book until a snapshot bridges it",
-                    category.as_str()
-                );
+                crate::events::BookGap {
+                    venue: "based",
+                    category: Some(category.as_str()),
+                    symbol: Some(&symbol),
+                    got: Some(first_update_id),
+                    ..Default::default()
+                }
+                .log();
                 diff_book.book.clear();
                 diff_book.next_image_ns = None;
                 diff_book.last_book_received_ns = None;

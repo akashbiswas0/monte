@@ -6,24 +6,23 @@ use crate::live_publish::{
     BestEffortNatsPublisher, LiveBatcher, LiveEnvelopeHeader, new_publisher_session_id,
 };
 use crate::recorded_instruments::{RECORDED_INSTRUMENTS_ENV, load_recorded};
-use crate::recorder_output;
 use crate::recorder_common::{
-    AvroCodecChoice, WsStr, env_var_any, initial_lookback_env,
-    market_data_root_env, now_timestamp_ns, optional_long_value, parse_decimal_f64,
-    parse_segment_duration_env, raw_field, raw_str, rest_client, run_seconds_env,
-    timestamp_ms_to_ns, timestamp_us_to_ns,
+    AvroCodecChoice, WsStr, env_var_any, initial_lookback_env, market_data_root_env,
+    now_timestamp_ns, optional_long_value, parse_decimal_f64, parse_segment_duration_env,
+    raw_field, raw_str, rest_client, run_seconds_env, timestamp_ms_to_ns, timestamp_us_to_ns,
 };
+use crate::recorder_output;
 use crate::recorder_websocket::{
-    Connection, DEFAULT_SILENCE_LIMIT, Handled, RateLimited, Session, bail_lost,
-    connect_websocket, drain_ready_frames, record_connections, skip_interval,
+    Connection, DEFAULT_SILENCE_LIMIT, Handled, RateLimited, Session, bail_lost, connect_websocket,
+    drain_ready_frames, record_connections, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use monte_core::Side;
-use monte_venues::lighter::{self, MarketDefinition, MarketKind};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
 use futures_util::{SinkExt, StreamExt};
+use monte_core::Side;
+use monte_venues::lighter::{self, MarketDefinition, MarketKind};
 use serde::Deserialize;
 #[cfg(test)]
 use serde_json::Value as JsonValue;
@@ -160,7 +159,14 @@ impl App {
         let mut request_tick = interval(WS_REQUEST_INTERVAL);
         request_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let steps = (Self::connect, Self::record, Self::forget_books);
-        record_connections(self.run_seconds, self, (refresh, request_tick), steps).await
+        record_connections(
+            crate::events::ConnectionLog::new("lighter"),
+            self.run_seconds,
+            self,
+            (refresh, request_tick),
+            steps,
+        )
+        .await
     }
 
     /// Connect only: `record` sends the subscriptions, paced.
@@ -316,8 +322,10 @@ impl App {
         outbound: &mut VecDeque<OutboundRequest>,
     ) -> Result<()> {
         if new_config.ws_url != self.ws_url {
-            eprintln!(
-                "Lighter websocket URL changed; restart required to apply connection settings"
+            crate::events::restart_required(
+                "lighter",
+                crate::events::RestartSetting::Connection,
+                "websocket URL",
             );
             return Ok(());
         }
@@ -328,14 +336,14 @@ impl App {
             .filter(|market| !self.markets_by_index.contains_key(&market.market_index))
             .cloned()
             .collect::<Vec<_>>();
-        let added: Vec<i64> = new_markets.iter().map(|market| market.market_index).collect();
+        let added: Vec<i64> = new_markets
+            .iter()
+            .map(|market| market.market_index)
+            .collect();
         Self::queue_subscriptions(outbound, &added);
         for market in new_markets {
             self.add_market(&new_config, market.clone())?;
-            eprintln!(
-                "hot-added Lighter market {} index {}",
-                market.symbol, market.market_index
-            );
+            crate::events::market_added("lighter", None, &market.symbol);
         }
         Ok(())
     }
@@ -531,13 +539,15 @@ impl App {
                             market.consecutive_gaps,
                         );
                     }
-                    eprintln!(
-                        "Lighter {} (market {}) order_book sequence gap ({}/{}): expected begin_nonce={expected_begin_nonce}, got begin_nonce={got_begin_nonce:?} (nonce={source_sequence:?}); resubscribing",
-                        market.config.symbol,
-                        market_index,
-                        market.consecutive_gaps,
-                        MAX_CONSECUTIVE_GAPS,
-                    );
+                    crate::events::BookGap {
+                        venue: "lighter",
+                        symbol: Some(&market.config.symbol),
+                        expected: Some(expected_begin_nonce),
+                        got: got_begin_nonce,
+                        gaps_in_a_row: Some(market.consecutive_gaps),
+                        ..Default::default()
+                    }
+                    .log();
                     market.last_nonce = None;
                     market.book_merger.reset();
                     // Emit an empty snapshot marker so live and replay consumers

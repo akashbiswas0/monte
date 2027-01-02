@@ -5,9 +5,9 @@ use crate::evm_rpc::EvmRpcClient;
 use crate::onchain::resolve::{ResolveAt, listed_once};
 use crate::onchain::run::RunConfig;
 use crate::recorded_instruments::load_recorded;
+use anyhow::{Context, Result, anyhow, bail};
 use monte_venues::evm::market_definition::ensure_distinct_names;
 use monte_venues::kuru2::definition::{self, MarketDefinition};
-use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
 use std::{env, path::Path};
 
@@ -106,6 +106,7 @@ async fn chain_id(rpc: &EvmRpcClient) -> Result<u64> {
 /// per-order book to read, so its first run must start at or before the
 /// markets' deployment (`START_BLOCK`), where an empty book is the truth.
 pub async fn run_from_env() -> Result<()> {
+    monte_core::logging::warn_if_discarded();
     dotenvy::dotenv().ok();
     let rpc = EvmRpcClient::new(
         env::var("KURU2_RPC_HTTP_URL")

@@ -13,12 +13,13 @@ use super::book::{DEPTH_TICKS, PoolBook};
 use super::pool::PoolState;
 use super::{ClmmMarket, EventContext, PoolChange};
 use crate::avro_files::discover_avro_files_at_or_before;
+use crate::events::{BookLoss, LostReason};
 use crate::evm_rpc::{EvmRpcClient, RpcLog, parse_hex_u64};
 use crate::onchain::resolve::ResolveAt;
 use crate::onchain::source::{STATE_LAG_DELAYS, retry_state_lag};
 use crate::onchain::{
     BlockOutput, BlockRef, DatasetSpec, Datasets, HeldMarkets, MarketKey, OnchainVenue, Seed,
-    SeedBlock, VerifyOutcome, block_is_recent_for_verify,
+    SeedBlock, SeedTarget, VerifyOutcome, block_is_recent_for_verify,
 };
 use anyhow::{Context, Result};
 use apache_avro::Schema;
@@ -361,12 +362,11 @@ impl<P: ClmmProtocol> PoolVenue<P> {
             return false;
         }
         if !was_held {
-            eprintln!(
-                "{} {}: pool state differs from the chain after block {}; taking the chain's",
-                P::VENUE,
-                pool.instrument(),
-                block
-            );
+            BookLoss::other(
+                LostReason::SnapshotMismatch,
+                format!("the pool's state differs from the chain's after block {block}"),
+            )
+            .log(P::ROOT_DIR, None, pool.symbol(), None);
         }
         match book.reset(chain) {
             Ok(()) => {
@@ -449,19 +449,23 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
     /// backfill reads every pool at the block before its start. Resuming live
     /// recording reads each pool at its own newest archived snapshot block,
     /// and a pool with nothing archived at the oldest of them. With nothing
-    /// archived at all, recording starts at the finalized head.
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<PoolStates>>> {
-        let mut frontiers = match at {
-            Some(at) => vec![Some(at.number); self.pools.len()],
-            None => self.archived_frontiers(root)?,
+    /// archived at all, live recording seeds at the block before its configured
+    /// start (`START_BLOCK - 1`, or `finalized - 1` when `START_BLOCK` is unset),
+    /// or at the finalized head if that is earlier.
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>) -> Result<Option<Seed<PoolStates>>> {
+        let mut frontiers = match target {
+            SeedTarget::At(at) => vec![Some(at.number); self.pools.len()],
+            SeedTarget::ResumeOr(_) => self.archived_frontiers(root)?,
         };
-        if frontiers.iter().all(Option::is_none) {
-            let (head, _) = self.rpc.finalized_head().await?;
+        if !frontiers.is_empty() && frontiers.iter().all(Option::is_none) {
+            let number = target.finalized_block_number(&self.rpc).await?;
             eprintln!(
-                "{}: nothing archived; starting from the pools at finalized block {head}",
-                P::VENUE
+                "{}: nothing archived; seeding pools at block {} to start from {}",
+                P::VENUE,
+                number,
+                number + 1
             );
-            frontiers = vec![Some(head); self.pools.len()];
+            frontiers = vec![Some(number); self.pools.len()];
         }
         let oldest = frontiers.iter().flatten().min().copied();
         let Some(oldest) = oldest else {
@@ -479,11 +483,11 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
             match PoolBook::new(pool.clmm(), state) {
                 Ok(book) => books.push(book),
                 Err(err) => {
-                    eprintln!(
-                        "{} {}: holding pool after error seeding at block {number}: {err:#}",
-                        P::VENUE,
-                        pool.instrument(),
-                    );
+                    BookLoss::other(
+                        LostReason::ApplyFailed,
+                        format!("seeding at block {number}: {err:#}"),
+                    )
+                    .log(P::ROOT_DIR, None, pool.symbol(), None);
                     books.push(
                         PoolBook::new(pool.clmm(), PoolState::empty())
                             .expect("an empty pool draws"),
@@ -515,13 +519,11 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
                 continue;
             };
             if let Err(err) = self.apply_log(state, index, block, timestamp_ns, log, &mut output) {
-                eprintln!(
-                    "{} {}: holding pool after error in block {} log {}: {err:#}",
-                    P::VENUE,
-                    self.pools[index].instrument(),
-                    block.number,
-                    log.log_index,
-                );
+                BookLoss::other(
+                    LostReason::ApplyFailed,
+                    format!("block {} log {}: {err:#}", block.number, log.log_index),
+                )
+                .log(P::ROOT_DIR, None, self.pools[index].symbol(), None);
                 state.hold(index);
             }
         }
@@ -568,7 +570,8 @@ impl<P: ClmmProtocol> OnchainVenue for PoolVenue<P> {
     /// pool that is held or drifted fetches a full state to reconcile its
     /// book, keeping out-of-window liquidity ticks intact.
     async fn verify(&self, state: &mut PoolStates, at: &BlockRef) -> Result<VerifyOutcome> {
-        let timestamp_ns = u64::try_from(at.timestamp_ns).context("negative verify block timestamp")?;
+        let timestamp_ns =
+            u64::try_from(at.timestamp_ns).context("negative verify block timestamp")?;
         let mut outcome = VerifyOutcome::default();
         if !block_is_recent_for_verify(at) {
             if !P::HAS_DYNAMIC_FEES {

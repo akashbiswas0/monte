@@ -53,10 +53,11 @@ fn run_cli_inner(
     registry: &SignalRegistry,
     extension: Option<ExtensionBuildInfo<'_>>,
 ) -> Result<()> {
+    monte_core::logging::init();
     dotenvy::dotenv().ok();
 
     let args = Args::parse(args.into_iter())?;
-    eprintln!(
+    tracing::info!(
         "{}",
         startup_line_with_extension("signal_sampling", env!("MONTE_GIT_COMMIT"), extension)
     );
@@ -67,7 +68,10 @@ fn run_cli_inner(
     let output_path = resolve_output_path(args.output_path, &config)?;
 
     if !args.additional.is_empty() {
-        anyhow::ensure!(!args.trace_json, "--also-sample cannot be combined with --trace-json");
+        anyhow::ensure!(
+            !args.trace_json,
+            "--also-sample cannot be combined with --trace-json"
+        );
         return run::shared::write_shared(
             config,
             output_path,
@@ -94,8 +98,11 @@ fn run_cli_inner(
         guard.persist(&output_path)?;
     } else {
         let format = OutputFormat::from_config(&config)?;
-        let mut run =
-            HistoricalSignalSamplingRun::new_with_registry(config, args.market_data_root, registry)?;
+        let mut run = HistoricalSignalSamplingRun::new_with_registry(
+            config,
+            args.market_data_root,
+            registry,
+        )?;
         let mut output = create_sample_output(&output_path, format)?;
         run.write_samples(output.sink())?;
         output.finish()?;

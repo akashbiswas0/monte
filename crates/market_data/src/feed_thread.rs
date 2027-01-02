@@ -15,7 +15,7 @@
 //! - `MARKET_DATA_PIN_CPU=N` pins the thread to CPU `N`, so the scheduler
 //!   cannot move a spinning thread. Every other thread of the recorder, the
 //!   archive writers, the NATS connection, and tokio's blocking pool, moves
-//!   off `N` as it starts.
+//!   off `N` as it starts, and the log writer, already running, moves then.
 //!
 //! Use them together, and keep the rest of the host off the core: see
 //! `docs/operations/recorder-setup/README.md`.
@@ -71,9 +71,12 @@ pub fn run<F>(recorder: F) -> Result<()>
 where
     F: Future<Output = Result<()>>,
 {
+    monte_core::logging::warn_if_discarded();
     let settings = FeedThreadSettings::from_env()?;
     if let Some(cpu) = settings.pin_cpu {
         pin_feed_thread(cpu).with_context(|| format!("{PIN_CPU_ENV}={cpu}"))?;
+        // It started before the pin, when every CPU was open to it.
+        monte_core::logging::run_on_writer_thread(leave_feed_cpu);
         eprintln!("feed thread pinned to cpu {cpu}");
     }
     if settings.busy_poll {
@@ -122,7 +125,7 @@ pub(crate) fn leave_feed_cpu() {
 }
 
 #[cfg(target_os = "linux")]
-fn pin_feed_thread(cpu: usize) -> Result<()> {
+pub(crate) fn pin_feed_thread(cpu: usize) -> Result<()> {
     if cpu >= libc::CPU_SETSIZE as usize {
         bail!("cpu {cpu} is out of range");
     }
@@ -159,7 +162,7 @@ fn pin_feed_thread(cpu: usize) -> Result<()> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn pin_feed_thread(_cpu: usize) -> Result<()> {
+pub(crate) fn pin_feed_thread(_cpu: usize) -> Result<()> {
     bail!("CPU pinning is only supported on Linux")
 }
 

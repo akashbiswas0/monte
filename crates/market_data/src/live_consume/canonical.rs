@@ -124,11 +124,12 @@ pub(super) fn report_unexpected_fallback(envelope: &WireEnvelope<Vec<WireUpdate>
     };
     let at = rejected_at(payload);
     let context = &payload[at.saturating_sub(80)..(at + 80).min(payload.len())];
-    eprintln!(
-        "{feed}: live envelope left the hand-read fast path at byte {at} of {}, so serde \
-         parsed it, several times slower ({unreported} more since the last report): ...{}...",
+    crate::events::slow_parse(
+        &feed,
+        at,
         payload.len(),
-        String::from_utf8_lossy(context)
+        unreported,
+        &String::from_utf8_lossy(context),
     );
 }
 
@@ -398,7 +399,10 @@ impl<'a> Reader<'a> {
         let first = *self.bytes.get(self.at)?;
         if first == b'0' {
             self.at += 1;
-            if self.peek().is_some_and(|b| b.is_ascii_digit() || b == b'.' || b == b'e' || b == b'E') {
+            if self
+                .peek()
+                .is_some_and(|b| b.is_ascii_digit() || b == b'.' || b == b'e' || b == b'E')
+            {
                 return None;
             }
             return Some(0);
@@ -414,7 +418,10 @@ impl<'a> Reader<'a> {
             value = value.checked_mul(10)?.checked_add(u64::from(b - b'0'))?;
             self.at += 1;
         }
-        if self.peek().is_some_and(|b| b == b'.' || b == b'e' || b == b'E') {
+        if self
+            .peek()
+            .is_some_and(|b| b == b'.' || b == b'e' || b == b'E')
+        {
             return None;
         }
         Some(value)

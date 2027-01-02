@@ -1,9 +1,11 @@
 use super::*;
-use crate::onchain::{BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, VerifyOutcome};
+use crate::onchain::{
+    BlockOutput, DatasetSpec, Datasets, HeldMarkets, MarketKey, Seed, SeedTarget, VerifyOutcome,
+};
+use apache_avro::{Reader, Schema};
 use monte_core::Side;
 use monte_engine::MarketDataUpdate;
 use monte_feed::TradeUpdate;
-use apache_avro::{Reader, Schema};
 use serde_json::{Value as JsonValue, json};
 use std::{
     cell::{Cell, RefCell},
@@ -154,11 +156,14 @@ impl OnchainVenue for FakeVenue {
     /// snapshot at or before the target, the way a venue with no on-chain
     /// book does, so a market whose last window is missing pulls the resume
     /// back to it while the others are held.
-    async fn seed(&self, root: &Path, at: Option<&BlockRef>) -> Result<Option<Seed<Self::State>>> {
+    async fn seed(&self, root: &Path, target: SeedTarget<'_>) -> Result<Option<Seed<Self::State>>> {
         if let Some(at) = self.force_seed {
             return Ok(Some(Seed::at(at, BTreeMap::new())));
         }
-        let target_ns = at.map_or(i64::MAX, |at| at.timestamp_ns);
+        let target_ns = match target {
+            SeedTarget::At(at) => at.timestamp_ns,
+            SeedTarget::ResumeOr(_) => i64::MAX,
+        };
         let mut state = BTreeMap::new();
         let mut blocks = Vec::new();
         for market in &self.markets {
@@ -949,7 +954,10 @@ async fn live_blocks_archive_the_receive_time_they_are_published_with() {
     // A snapshot carries when its last block was received: not before any row
     // it holds, nor after any it does not.
     let mut live_snapshots = 0;
-    for snapshot in files(&root, "snapshot").into_iter().flat_map(|(_, rows)| rows) {
+    for snapshot in files(&root, "snapshot")
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+    {
         let AvroValue::Record(fields) = snapshot else {
             panic!("snapshots are records");
         };
@@ -963,7 +971,11 @@ async fn live_blocks_archive_the_receive_time_they_are_published_with() {
         };
         let through = field("block").unwrap();
         let received = field("receivedTimestampNs");
-        assert_eq!(received.is_some(), through > 1_500, "snapshot of block {through}");
+        assert_eq!(
+            received.is_some(),
+            through > 1_500,
+            "snapshot of block {through}"
+        );
         let Some(received) = received else {
             continue;
         };

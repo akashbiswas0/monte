@@ -375,11 +375,18 @@ mod tests {
             ],
             |root| {
                 let before = crate::recorder_common::now_timestamp_ns().unwrap() as u64;
+                let recording = crate::events::recording::Recording::start();
                 assert_gave_up(run_until_done(&rt, run_from_env), &socket, 1, "EdgeX");
+                recording.assert_reconnected("perp");
                 let rows = reconnect_books(&root.join("market_data/edgex/perp/events/30000001"));
                 assert_eq!(
                     rows,
-                    ["Snapshot [44.0]", "Snapshot []", "Snapshot [46.0]", "Snapshot []"]
+                    [
+                        "Snapshot [44.0]",
+                        "Snapshot []",
+                        "Snapshot [46.0]",
+                        "Snapshot []"
+                    ]
                 );
                 let name = "EDGEX.BTCUSDCP";
                 let instrument = monte_core::InstrumentId::from(name);

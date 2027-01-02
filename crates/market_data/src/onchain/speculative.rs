@@ -26,16 +26,17 @@
 //!
 //! What a resync cannot undo is a trade: a consumer has already seen the
 //! abandoned block's trades, and no update retracts one.
+#[cfg(test)]
+use super::HeldMarkets;
 use super::engine::Engine;
 use super::live::LiveSink;
 use super::proposed_logs::ProposedBlock;
 use super::source::LogSource;
-#[cfg(test)]
-use super::HeldMarkets;
 use super::{BlockRef, MarketKey, OnchainVenue};
+use crate::events::{BookLost, LostReason};
 use crate::evm_rpc::RpcLog;
-use monte_engine::MarketDataUpdate;
 use anyhow::Result;
+use monte_engine::MarketDataUpdate;
 use std::collections::BTreeMap;
 
 /// Heights of proposals kept waiting to apply. Proposals arrive about 2.5 a
@@ -168,7 +169,6 @@ pub(crate) struct Speculator<V: OnchainVenue, S: LiveSink> {
     generation: u64,
     /// Last finalized `engine.verify_generation()` observed on take/resync.
     last_verify_generation: u64,
-    resyncs: u64,
 }
 
 impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
@@ -182,7 +182,6 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
             last_received_ns: 0,
             generation: 0,
             last_verify_generation: 0,
-            resyncs: 0,
         }
     }
 
@@ -275,8 +274,8 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
                 .any(|entry| entry.number == number && entry.hash.eq_ignore_ascii_case(hash))
         });
         if applied {
-            let reason = format!("proposed block {number} ({hash}) was abandoned");
-            self.resync(engine, &reason);
+            let detail = format!("proposed block {number} ({hash}) was abandoned");
+            self.lose_book(engine, LostReason::BlockAbandoned, &detail);
         }
     }
 
@@ -294,8 +293,8 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
         }
         self.give_up(&block);
         if let Err(error) = self.apply(engine.venue_mut(), &block, &logs) {
-            let reason = format!("applying proposed block {} failed: {error:#}", block.number);
-            self.resync(engine, &reason);
+            let detail = format!("applying proposed block {} failed: {error:#}", block.number);
+            self.lose_book(engine, LostReason::ApplyFailed, &detail);
             return;
         }
         self.snapshot_if_due(engine.venue());
@@ -371,12 +370,15 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
         };
         let finalized = engine.last_block().clone();
         if market_dirs(engine.venue()) != book.markets {
-            self.resync(engine, "the market list changed");
+            self.resync_as_planned(engine, "the market list changed");
             return Ok(());
         }
         if engine.verify_generation() != self.last_verify_generation {
             self.last_verify_generation = engine.verify_generation();
-            self.resync(engine, "finalized book updated during boundary verification");
+            self.resync_as_planned(
+                engine,
+                "finalized book updated during boundary verification",
+            );
             return Ok(());
         }
         let mut by_block: BTreeMap<u64, Vec<Forwarded>> = BTreeMap::new();
@@ -390,11 +392,11 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
         {
             let canonical = source.block(applied.number).await?;
             if !canonical.hash.eq_ignore_ascii_case(&applied.hash) {
-                let reason = format!(
+                let detail = format!(
                     "proposed block {} ({}) was applied, but {} finalized at its height",
                     applied.number, applied.hash, canonical.hash
                 );
-                self.resync(engine, &reason);
+                self.lose_book(engine, LostReason::BlockAbandoned, &detail);
                 return Ok(());
             }
             let finalized_block = by_block.remove(&applied.number).unwrap_or_default();
@@ -408,12 +410,12 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
                 .map(|(dir, updates)| (dir.as_str(), updates))
                 .collect();
             if finalized_packets != proposed_packets {
-                let reason = format!(
+                let detail = format!(
                     "proposed block {}'s updates differ from the finalized block's, so its \
                      receipts were incomplete",
                     applied.number
                 );
-                self.resync(engine, &reason);
+                self.lose_book(engine, LostReason::SnapshotMismatch, &detail);
                 return Ok(());
             }
         }
@@ -445,16 +447,34 @@ impl<V: OnchainVenue, S: LiveSink> Speculator<V, S> {
         Ok(())
     }
 
-    /// Start over from the engine's book on a new publisher session, so
-    /// consumers re-seed from its snapshots.
-    fn resync(&mut self, engine: &Engine<V>, reason: &str) {
-        self.resyncs += 1;
+    /// Resync because the channel's book, which covers every market, is wrong.
+    fn lose_book(&mut self, engine: &Engine<V>, reason: LostReason, detail: &str) {
+        BookLost {
+            venue: &engine.venue().exchange().to_ascii_lowercase(),
+            category: None,
+            symbol: None,
+            channel: Some("proposed"),
+            reason,
+            detail,
+            gaps_in_a_row: None,
+        }
+        .log();
+        self.resync(engine);
+    }
+
+    /// Resync to take a change to the engine's book. Nothing was lost.
+    fn resync_as_planned(&mut self, engine: &Engine<V>, why: &str) {
         eprintln!(
-            "{}: proposed channel resyncs from finalized block {}: {reason} ({} so far)",
+            "{}: proposed channel resyncs from finalized block {}: {why}",
             engine.venue().exchange(),
             engine.last_block().number,
-            self.resyncs
         );
+        self.resync(engine);
+    }
+
+    /// Start over from the engine's book on a new publisher session, so
+    /// consumers re-seed from its snapshots.
+    fn resync(&mut self, engine: &Engine<V>) {
         self.sink.new_session();
         self.take_engine_book(engine);
     }

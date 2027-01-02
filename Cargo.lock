@@ -1542,6 +1542,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lazy_static"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1627,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "monte-actors"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "monte-core",
  "monte-signals",
@@ -1635,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "monte-config"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "chrono",
  "chrono-tz",
@@ -1646,16 +1652,18 @@ dependencies = [
 
 [[package]]
 name = "monte-core"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "serde",
  "serde_json",
+ "tracing",
+ "tracing-subscriber",
  "url",
 ]
 
 [[package]]
 name = "monte-engine"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "monte-config",
  "monte-core",
@@ -1668,7 +1676,7 @@ dependencies = [
 
 [[package]]
 name = "monte-execution"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "libc",
  "monte-actors",
@@ -1680,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "monte-feed"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "monte-core",
  "proptest",
@@ -1690,7 +1698,7 @@ dependencies = [
 
 [[package]]
 name = "monte-live-viewer"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1708,7 +1716,7 @@ dependencies = [
 
 [[package]]
 name = "monte-market-data"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "apache-avro",
@@ -1742,12 +1750,14 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-tungstenite",
+ "tracing",
+ "tracing-subscriber",
  "zstd 0.13.6",
 ]
 
 [[package]]
 name = "monte-market-data-backfill"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "apache-avro",
@@ -1769,17 +1779,18 @@ dependencies = [
 
 [[package]]
 name = "monte-market-data-recorder"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "monte-core",
  "monte-market-data",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "monte-post-trade"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "monte-actors",
  "monte-core",
@@ -1792,7 +1803,7 @@ dependencies = [
 
 [[package]]
 name = "monte-runtime"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1815,11 +1826,12 @@ dependencies = [
  "socket2",
  "tikv-jemallocator",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "monte-signal-sampling"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1836,11 +1848,12 @@ dependencies = [
  "serde",
  "serde_json",
  "tikv-jemallocator",
+ "tracing",
 ]
 
 [[package]]
 name = "monte-signals"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "libm",
  "monte-config",
@@ -1853,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "monte-simulator"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "libm",
  "monte-actors",
@@ -1866,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "monte-strategy"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "monte-actors",
  "monte-config",
@@ -1882,7 +1895,7 @@ dependencies = [
 
 [[package]]
 name = "monte-venues"
-version = "0.16.0"
+version = "0.18.0"
 dependencies = [
  "base64 0.22.1",
  "bcs",
@@ -2727,6 +2740,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "sharded-slab"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
+dependencies = [
+ "lazy_static",
+]
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3021,6 +3043,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "thread_local"
+version = "1.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
+dependencies = [
+ "cfg-if",
 ]
 
 [[package]]
@@ -3342,6 +3373,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
+]
+
+[[package]]
+name = "tracing-subscriber"
+version = "0.3.24"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
+dependencies = [
+ "sharded-slab",
+ "thread_local",
+ "tracing-core",
 ]
 
 [[package]]
